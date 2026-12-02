@@ -2,7 +2,7 @@
 
 Install Docker Engine, Buildx and the Compose plugin for your Ubuntu version using Docker's [Ubuntu installation instructions](https://docs.docker.com/engine/install/ubuntu/). Use Linux containers. Place Docker's persistent volumes on the intended EBS filesystem, enable EBS encryption, and verify the mount after reboot. Keep TLS and secrets outside the image.
 
-For initial capacity planning, budget approximately 6 GB of RAM on the host with one worker, then measure your model and scanned-page workload. This is a planning allowance, not a benchmark. Monitoring, additional workers, large scans and optional rerankers need extra capacity. For an approximately 20 GB volume, the examples limit source PDFs globally to 4 GiB, indexes to 4 GiB, and preserve 2 GiB physical headroom. Space is also needed for images, model downloads, SQL, Redis AOF, temporary staging and the operating system. Adjust allowances to the actual available filesystem.
+For an 8 GB host with two vCPUs, start with one worker, one active job, one native extraction worker and one concurrent embedding batch. Measure memory and disk usage on representative text-bearing PDFs. For an approximately 20 GB volume, the examples limit source PDFs globally to 4 GiB, indexes to 4 GiB, and preserve 2 GiB physical headroom. Space is also needed for images, model downloads, SQL, Redis AOF, temporary staging and the operating system. Adjust allowances to the actual available filesystem.
 
 Copy .env.production.example to .env on a new host. Configure random independent URL-safe secrets, the provider allowlist, HTTPS ingress and volume backups. Start and inspect the stack locally on that host when deployment is authorized.
 

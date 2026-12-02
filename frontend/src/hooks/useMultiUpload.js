@@ -30,10 +30,17 @@ export function useMultiUpload(token) {
               .map((d) => d.job_id),
           ),
         ];
+        const failedJobs = data.documents
+          .filter((d) => d.status === "error" && d.job_id)
+          .map((d) => d.job_id);
         const states = await Promise.all(
-          ids.map(async (id) => [
+          [...new Set([...ids, ...failedJobs])].map(async (id) => [
             id,
-            await requestApi(token, "/upload/status/" + id),
+            await requestApi(token, "/upload/status/" + id).catch((error) => {
+              // Failed documents outlive their queue records.
+              if (failedJobs.includes(id)) return null;
+              throw error;
+            }),
           ]),
         );
         if (!stopped) {

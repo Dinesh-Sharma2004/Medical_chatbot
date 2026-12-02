@@ -6,11 +6,11 @@ import hashlib
 import uuid
 import json
 import logging
-import math
+import subprocess
+import unicodedata
 from itertools import islice
 from .batch_pipeline import NativeReaders, ordered_window
-from collections import deque
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 import tempfile
 import threading
 import re
@@ -84,23 +84,6 @@ logging.basicConfig(
 def _portable_path(path: str) -> str:
     return os.path.normpath(path).replace("\\", "/")
 
-# Optional OCR
-_ocr_err = None
-try:
-    from pdf2image import convert_from_path
-    OCR_AVAILABLE = True
-except Exception as e:
-    OCR_AVAILABLE = False
-    _ocr_err = e
-
-_rapidocr_err = None
-try:
-    from rapidocr_onnxruntime import RapidOCR
-    RAPIDOCR_AVAILABLE = True
-except Exception as e:
-    RAPIDOCR_AVAILABLE = False
-    _rapidocr_err = e
-
 _pdfium_err = None
 try:
     import pypdfium2 as pdfium
@@ -109,7 +92,7 @@ except Exception as e:
     PDFIUM_AVAILABLE = False
     _pdfium_err = e
 
-_OCR_LOCK = threading.Lock()
+
 
 def _safe_key(value: str) -> str:
     value = os.path.basename(value or "document")
@@ -259,119 +242,32 @@ def _raise_if_cancelled(cancel_event: Optional[threading.Event]):
         raise IngestCancelled("Ingestion canceled")
 
 # =========================================================
-# OCR
-# =========================================================
-class NoRecognizedText(ValueError):
-    pass
-
-
-# A full-size scan may use the whole pixel budget. Small pages can share it.
-_ocr_capacity = threading.Condition()
-_active_pixels = 0
-
-
-@contextmanager
-def _ocr_raster_slot(pixels, cancel_event):
-    global _active_pixels
-    limit = max(1, int(os.getenv("OCR_PARALLEL_PIXEL_BUDGET", 4000000)))
-    charge = min(limit, max(1, math.ceil(pixels)))
-    with _ocr_capacity:
-        while _active_pixels + charge > limit:
-            _raise_if_cancelled(cancel_event)
-            _ocr_capacity.wait(timeout=0.25)
-        _raise_if_cancelled(cancel_event)
-        _active_pixels += charge
-    try:
-        yield
-    finally:
-        with _ocr_capacity:
-            _active_pixels -= charge
-            _ocr_capacity.notify_all()
-
-
-def _page_area(page):
-    return abs(float(page.mediabox.width) * float(page.mediabox.height)) * float(page.user_unit)**2
-
-
-def ocr_pdf(
-    pdf_path: str,
-    first_page: int = 1,
-    last_page: Optional[int] = None,
-    progress_cb: Optional[Callable[[int, str], None]] = None,
-    cancel_event: Optional[threading.Event] = None,
-    *, page_area=None,
-) -> List[Document]:
-    if not OCR_AVAILABLE or not RAPIDOCR_AVAILABLE:
-        raise RuntimeError(f"OCR unavailable on page {first_page}")
-    result = []
-    for number in range(first_page, (last_page or get_pdf_page_count(pdf_path)) + 1):
-        _raise_if_cancelled(cancel_event)
-        dpi = max(1,int(os.getenv("OCR_DPI",200)))
-        # Reject an oversized raster before Poppler allocates it; preserve requested DPI.
-        area = page_area
-        if area is None:
-            from pypdf import PdfReader
-            with open(pdf_path, "rb") as stream:
-                area = _page_area(PdfReader(stream).pages[number-1])
-        if area * (dpi / 72)**2 > int(os.getenv("OCR_MAX_PIXELS",25000000)):
-            raise ValueError(f"Page {number} exceeds the OCR raster memory limit")
-        with _ocr_raster_slot(area * (dpi / 72)**2, cancel_event):
-            images = convert_from_path(pdf_path, first_page=number, last_page=number,dpi=dpi,thread_count=1)
-            try:
-                if len(images) != 1:
-                    raise RuntimeError(f"Could not rasterize page {number}")
-                pixels = np.asarray(images[0])
-                if pixels.min() >= 250:
-                    continue
-                if not hasattr(_ocr_local, "engine"):
-                    import cv2
-                    cv2.setNumThreads(1)
-                    # RapidOCR 1.2.3 constructs SessionOptions internally. Limit only its
-                    # local factory during construction; FastEmbed uses its own ONNX binding.
-                    from rapidocr_onnxruntime import utils as ocr_utils
-                    from onnxruntime import SessionOptions
-                    def session_options():
-                        options = SessionOptions()
-                        options.intra_op_num_threads = max(1,int(os.getenv("OCR_INTRA_OP_THREADS",1)))
-                        options.inter_op_num_threads = max(1,int(os.getenv("OCR_INTER_OP_THREADS",1)))
-                        return options
-                    with _OCR_LOCK:
-                        previous = ocr_utils.SessionOptions
-                        try:
-                            ocr_utils.SessionOptions = session_options
-                            _ocr_local.engine = RapidOCR()
-                        finally:
-                            ocr_utils.SessionOptions = previous
-                lines, _ = _ocr_local.engine(pixels)
-                text = "\n".join(str(line[1]) for line in lines or [] if line[1]).strip()
-                if text:
-                    result.append(Document(page_content=text,metadata={"source":pdf_path,"filename":os.path.basename(pdf_path),
-                        "page":number-1,"page_label":number,"ocr":True}))
-                else:
-                    raise NoRecognizedText(f"No readable text on nonblank page {number}")
-            finally:
-                for image in images:
-                    image.close()
-    return result
-
-
-_ocr_local = threading.local()
-OCR_MAX_WORKERS = max(1, int(os.getenv("OCR_MAX_WORKERS", 1)))
-_ocr_pool = ThreadPoolExecutor(max_workers=OCR_MAX_WORKERS,
-                               thread_name_prefix="pdf-ocr")
+# Native extraction
 _range_local = threading.local()
 
 
 def _quality(text):
-    stripped = "".join(text.split())
-    usable = sum(ch.isalnum() for ch in stripped)
-    ratio = usable / max(1,len(stripped))
-    bad = text.count("\ufffd") / max(1,len(stripped))
-    sufficient = (usable >= int(os.getenv("PDF_MIN_TEXT_CHARS",12))
-                  and len(text.split()) >= int(os.getenv("PDF_MIN_TEXT_WORDS",2))
-                  and ratio >= float(os.getenv("PDF_MIN_ALNUM_RATIO",0.35))
-                  and bad <= float(os.getenv("PDF_MAX_REPLACEMENT_RATIO",0.02)))
-    return sufficient, usable * (1-bad) * ratio
+    visible = "".join(text.split())
+    usable = sum(c.isalnum() or unicodedata.category(c) == "Sm" for c in visible)
+    length = max(len(visible), 1)
+    corrupt = sum(c == "\ufffd" or unicodedata.category(c) in {"Co", "Cc", "Cs"} for c in visible)
+    words = text.split()
+    fragmented = len(words) >= 8 and sum(len(w) == 1 for w in words) > len(words) * 0.8
+    ratio = usable / length
+    if (ratio < float(os.getenv("PDF_MIN_ALNUM_RATIO", 0.35))
+            or corrupt / length > float(os.getenv("PDF_MAX_REPLACEMENT_RATIO", 0.02))
+            or re.search(r"\(cid:\d+\)", text)):
+        return False, 0
+    sufficient = (usable >= int(os.getenv("PDF_MIN_TEXT_CHARS", 12))
+                  and len(words) >= int(os.getenv("PDF_MIN_TEXT_WORDS", 2)) and not fragmented)
+    return sufficient, usable * ratio / (1 + corrupt + int(fragmented))
+
+
+class UnextractablePages(ValueError):
+    def __init__(self, pages):
+        self.pages = pages
+        super().__init__("Native text extraction could not recover readable text from pages "
+                         + ", ".join(map(str, pages)) + ". This PDF may contain image-only pages. OCR is disabled.")
 
 
 _PDFIUM_LOCK = threading.Lock()
@@ -488,85 +384,64 @@ def process_pdf_range(
             pages = reader.read(pdf_path,start_page_idx,end_page_idx)
             native = [Document(page_content=text,metadata={"page":i,"page_label":i+1,"pdfium":True,
                        "filename":filename,"source":pdf_path}) for i,text in enumerate(pages,start_page_idx) if text]
-        except ValueError:
+        except (ValueError, OSError):
             native = []
     else:
         native = pdfium_pdf_range(pdf_path, start_page_idx, end_page_idx, cancel_event)
-    by_page = {d.metadata["page"]: d for d in native}
-    pending = deque()
-    stats = getattr(_range_local, "stats", None)
+    primary = {d.metadata["page"]: d.page_content for d in native}
+    docs = []
+    failed = []
     notify = getattr(_range_local, "notify", None)
-
-    def collect():
-        page, future = pending.popleft()
-        current = by_page.get(page)
-        try:
-            candidates = future.result()
-        except NoRecognizedText:
-            if not current or not any(ch.isalnum() for ch in current.page_content):
-                if stats is not None:
-                    stats["failed_pages"] += 1
-                raise
-            candidates = []
-        except IngestCancelled:
-            raise
-        except Exception as exc:
-            if stats is not None:
-                stats["failed_pages"] += 1
-            raise ValueError(f"OCR failed on page {page+1}: {exc}") from exc
-        if stats is not None:
-            stats["ocr_completed"] += 1
-        for candidate in candidates:
-            if not current or _quality(candidate.page_content) > _quality(current.page_content):
-                by_page[page] = candidate
-
-    try:
-        with ExitStack() as resources:
-            fallback = None
-            for page in range(start_page_idx, end_page_idx):
+    with ExitStack() as resources:
+        secondary = None
+        for page in range(start_page_idx, end_page_idx):
+            number = page + 1
+            best_score = (False, 0)
+            selected = None
+            blank = False
+            for engine in ("pdfium", "pymupdf", "pypdf", "pdftotext"):
                 _raise_if_cancelled(cancel_event)
-                current = by_page.get(page)
-                if current and _quality(current.page_content)[0]:
-                    continue
-                # This reader belongs to the range thread. OCR receives scalar dimensions only.
-                from pypdf import PdfReader
-                if fallback is None:
-                    fallback = PdfReader(resources.enter_context(open(pdf_path, "rb")))
-                fallback_page = fallback.pages[page]
-                area = _page_area(fallback_page)
                 try:
-                    text = fallback_page.extract_text() or ""
-                except Exception:
-                    logging.warning("Secondary extraction failed on page %d; trying OCR", page + 1)
-                    text = ""
-                if text.strip() and (not current or _quality(text) > _quality(current.page_content)):
-                    current = by_page[page] = Document(page_content=text,metadata={
-                        "source":pdf_path, "filename":filename, "page":page, "page_label":page+1,
-                    })
-                if current and _quality(current.page_content)[0]:
+                    if engine == "pdfium":
+                        text = primary.get(page, "")
+                    elif engine == "pymupdf":
+                        if notify:
+                            notify("fallback", f"Checking native fallbacks for page {number}")
+                        if reader:
+                            text, blank = reader.read(pdf_path, page, number, "pymupdf")
+                        else:
+                            from .pdf_native import mupdf_page
+                            with _PDFIUM_LOCK:
+                                text, blank = mupdf_page(pdf_path, page)
+                    elif engine == "pypdf":
+                        if secondary is None:
+                            from pypdf import PdfReader
+                            secondary = PdfReader(resources.enter_context(open(pdf_path, "rb")))
+                        text = secondary.pages[page].extract_text() or ""
+                    else:
+                        command = ["pdftotext", "-layout", "-enc", "UTF-8", "-f", str(number),
+                                   "-l", str(number), os.path.abspath(pdf_path), "-"]
+                        text = subprocess.run(command, capture_output=True, check=True, timeout=20,
+                                              encoding="utf-8").stdout
+                except Exception as exc:
+                    logging.warning("%s failed on page %d (%s)", engine, number, type(exc).__name__)
                     continue
-                if len(pending) >= OCR_MAX_WORKERS:
-                    collect()
-                _raise_if_cancelled(cancel_event)
-                if stats is not None:
-                    stats["ocr_requested"] += 1
+                text = "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").strip("\f\n").split("\n"))
+                score = _quality(text)
+                if score > best_score:
+                    best, best_score, selected = text, score, engine
+                if score[0]:
+                    break
+            if selected:
+                docs.append(Document(page_content=best, metadata={"source": pdf_path, "filename": filename,
+                    "page": page, "page_label": number, "extraction_method": selected}))
+                logging.info("Page %d of %s: %s", number, filename, selected)
+            elif not blank:
+                failed.append(number)
                 if notify:
-                    notify(page + 1)
-                pending.append((page,_ocr_pool.submit(ocr_pdf,pdf_path,page+1,page+1,None,
-                                                      cancel_event,page_area=area)))
-            while pending:
-                _raise_if_cancelled(cancel_event)
-                collect()
-    finally:
-        # The pool is shared across ranges. Drain only this range's running tasks.
-        for _, future in pending:
-            future.cancel()
-        if pending:
-            from concurrent.futures import wait
-            wait([future for _, future in pending])
-    docs = [by_page[p] for p in sorted(by_page)]
-    for d in docs:
-        d.page_content = d.page_content.replace("\r\n","\n").replace("\r","\n")
+                    notify("unextractable", f"No readable embedded text on page {number}")
+        if failed:
+            raise UnextractablePages(failed)
     _write_range_fulltext(docs, pdf_path, filename, fulltext_dir, cancel_event)
 
     if not docs:
@@ -878,7 +753,7 @@ def create_vector_store(
         indexed_chunks = 0
         embedded_chunks = 0
         failed_batches = []
-        counters = dict(native_pages=0, ocr_pages=0, blank_pages=0, ocr_requested=0, ocr_completed=0, failed_pages=0)
+        counters = dict(native_pages=0, blank_pages=0, failed_pages=0)
         clock_lock = threading.Lock()
         last_pct = 10
 
@@ -898,21 +773,22 @@ def create_vector_store(
         def _process_batch_task(info):
             start, end = info["start_page_idx"], info["end_page_idx"]
             _range_local.reader = readers if workers > 1 else None
-            _range_local.stats = dict(ocr_requested=0, ocr_completed=0, failed_pages=0)
-            _range_local.notify = lambda page: report("ocr",f"OCR on page {page}",last_pct)
+            _range_local.notify = lambda stage, detail: report(stage, detail, last_pct)
             try:
                 _raise_if_cancelled(cancel_event)
+                report("extracting", f"Extracting native text from pages {start+1}–{end}", last_pct)
                 chunks = process_pdf(pdf_path=info["pdf_path"],start_page_idx=start,end_page_idx=end,
                                      cancel_event=cancel_event,fulltext_dir=staged_fulltext_dir)
-                return info, chunks, _range_local.stats
+                report("text_validation", f"Validated pages {start+1}–{end}", last_pct)
+                return info, chunks, []
+            except UnextractablePages as exc:
+                return info, [], exc.pages
             except IngestCancelled:
                 raise
             except Exception as exc:
-                with clock_lock:
-                    for key,value in _range_local.stats.items(): counters[key] += value
                 raise ValueError(f'{info["filename"]}, pages {start+1}-{end}: {exc}') from exc
             finally:
-                _range_local.reader = _range_local.notify = _range_local.stats = None
+                _range_local.reader = _range_local.notify = None
 
         page_offsets = {}
         def _prepare_doc(c: Document, seq: int):
@@ -930,7 +806,6 @@ def create_vector_store(
             doc_id = f"{document_id}:p{number}:c{offset}"
             metadata.update(document_id=document_id, original_filename=original, filename=original,
                             global_sequence=seq, chunk_index=offset, page_number=number,
-                            extraction_method="ocr" if metadata.get("ocr") else "pdfium" if metadata.get("pdfium") else "pypdf",
                             user_id=owner, collection_id=owner, source=source,
                             content_hash=hashlib.sha256(c.page_content.encode()).hexdigest())
 
@@ -959,16 +834,17 @@ def create_vector_store(
         def prepared_chunks():
             nonlocal processed_pages, indexed_chunks
             check = lambda: _raise_if_cancelled(cancel_event)
-            for info,chunks,stats in ordered_window(pool,_process_batch_task,all_batches,MAX_CONCURRENT_BATCHES,check):
+            failures = {}
+            for info,chunks,failed in ordered_window(pool,_process_batch_task,all_batches,MAX_CONCURRENT_BATCHES,check):
                 index = info["pdf_index"]
                 pages = {c.metadata.get("page_label",c.metadata.get("page",0)) for c in chunks}
-                ocr_pages = {c.metadata.get("page_label") for c in chunks if c.metadata.get("ocr")}
+                if failed:
+                    failures.setdefault(index, []).extend(failed)
+                    counters["failed_pages"] += len(failed)
+                    continue
                 count = info["end_page_idx"]-info["start_page_idx"]
                 counters["blank_pages"] += count-len(pages)
-                counters["native_pages"] += len(pages)-len(ocr_pages)
-                counters["ocr_pages"] += len(ocr_pages)
-                for key,value in stats.items():
-                    counters[key] += value
+                counters["native_pages"] += len(pages)
                 processed_pages += count
                 report("chunking",f"Extracted {processed_pages} / {total_pages} pages",10+int(60*processed_pages/total_pages))
                 for chunk in chunks:
@@ -977,6 +853,8 @@ def create_vector_store(
                     _, prepared = _prepare_doc(chunk,indexed_chunks)
                     indexed_chunks += 1
                     yield prepared
+            if failures:
+                raise ValueError("; ".join(f"{documents.get(pdf_paths[i], os.path.basename(pdf_paths[i]))}: {UnextractablePages(pages)}" for i, pages in failures.items()))
             if len(seen_docs) != len(pdf_paths):
                 missing = ", ".join(os.path.basename(path) for i,path in enumerate(pdf_paths) if i not in seen_docs)
                 raise ValueError("No usable text: "+missing)
@@ -1080,6 +958,7 @@ def create_vector_store(
                 }
                 _raise_if_cancelled(cancel_event)
                 if owner:
+                    report("publishing", "Publishing validated index", 96)
                     if hasattr(cancel_event, "begin_commit") and not cancel_event.begin_commit():
                         raise IngestCancelled()
                     fulltext = os.path.join(base, "fulltext")

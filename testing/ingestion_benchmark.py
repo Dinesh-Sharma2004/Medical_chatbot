@@ -1,4 +1,4 @@
-"""Linux benchmark with synthetic PDFs, real native extraction, OCR, FastEmbed and FAISS."""
+"""Linux benchmark with synthetic PDFs, real native extraction, FastEmbed and FAISS."""
 import hashlib
 import io
 import json
@@ -52,6 +52,9 @@ def main():
             stop.set()
             monitor.join()
             cpu_percent=100*(usage()-group_cpu)/duration
+            if name in {"mixed", "scan"}:
+                assert not result and "image-only" in str(result["failed_batches"])
+                continue
             if not result:
                 raise RuntimeError(result)
             store = FAISS.load_local(ingest.DB_FAISS_PATH, ingest.rc.Resources.embeddings(),allow_dangerous_deserialization=True)

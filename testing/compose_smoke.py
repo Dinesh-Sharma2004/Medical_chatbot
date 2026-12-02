@@ -65,7 +65,7 @@ def main():
                 raise RuntimeError(f"{method} {path} failed ({res.status_code})")
             return res.json()
 
-        def wait_job(name, job):
+        def wait_job(name, job, expected="completed"):
             start = time.monotonic()
             stage = ""
             while time.monotonic() - start < 600:
@@ -73,9 +73,9 @@ def main():
                 if stage != state["stage"]:
                     stage = state["stage"]
                     print(f"{name}: {stage}", flush=True)
-                if state["status"] == "completed":
-                    break
-                if state["status"] in {"error", "canceled"}:
+                if state["status"] == expected:
+                    return state
+                if state["status"] in {"completed", "error", "canceled"}:
                     raise RuntimeError(f"{name}: {state['detail']}")
                 time.sleep(2)
             else:
@@ -104,9 +104,12 @@ def main():
                 data={"reservation_id": ticket["reservation_id"]},
             )
             doc_ids += job["document_ids"]
-            wait_job(name, job)
+            state = wait_job(name, job, "error" if name == "scan.pdf" else "completed")
+            if name == "scan.pdf":
+                assert "pages 1" in state["detail"]
+                assert client.get("/api/documents/" + doc_ids[-1] + "/pdf").content == blob
         docs = api("GET", "/documents")["documents"]
-        assert all(d["chunks"] > 0 and d["embeddings"] == d["chunks"] for d in docs)
+        assert any(d["chunks"] > 0 and d["embeddings"] == d["chunks"] for d in docs)
         assert len(docs) == 2
         chat_ok = False
         if args.check_chat:
@@ -192,12 +195,12 @@ def main():
         assert client.get("/api/documents/" + doc_ids[0] + "/pdf").content.startswith(
             b"%PDF"
         )
-        assert api("GET", "/documents/" + doc_ids[1])["index_status"] == "completed"
+        assert api("GET", "/documents/" + doc_ids[1])["index_status"] == "error"
         for doc in doc_ids:
             api("DELETE", "/documents/" + doc)
         assert not api("GET", "/documents")["documents"]
         print(
-            "Verified both PDF types, index merging, index-only deletion, retained original and full deletion."
+            "Verified native indexing, scan rejection, index-only deletion, retained original and full deletion."
         )
         if args.check_chat and not chat_ok:
             raise RuntimeError("Live provider generation did not pass")

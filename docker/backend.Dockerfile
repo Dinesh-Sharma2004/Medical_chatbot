@@ -1,14 +1,3 @@
-# RapidOCR imports cv2 and declares the GUI distribution. Repack its wheel
-# metadata for the server build; Python code and bundled ONNX files stay intact.
-FROM python:3.11.14-slim-bookworm AS headless-ocr
-WORKDIR /build
-RUN --mount=type=cache,target=/root/.cache/pip pip install wheel==0.45.1 \
-    && pip download --only-binary=:all: --no-deps rapidocr-onnxruntime==1.2.3 \
-    && wheel unpack *.whl \
-    && grep -q '^Requires-Dist: opencv-python ' rapidocr_onnxruntime-*/rapidocr_onnxruntime-*.dist-info/METADATA \
-    && sed -i 's/^Requires-Dist: opencv-python /Requires-Dist: opencv-python-headless /' rapidocr_onnxruntime-*/rapidocr_onnxruntime-*.dist-info/METADATA \
-    && mkdir -p /wheels && wheel pack rapidocr_onnxruntime-*/ -d /wheels
-
 FROM python:3.11.14-slim-bookworm AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
@@ -27,7 +16,7 @@ RUN apt-get update \
 
 COPY backend/requirements/ /app/backend/requirements/
 COPY backend/constraints-linux-py311.txt backend/requirements.txt /app/backend/
-RUN --mount=from=headless-ocr,source=/wheels,target=/ocr-wheels --mount=type=cache,target=/root/.cache/pip pip install --no-compile /ocr-wheels/*.whl \
+RUN --mount=type=cache,target=/root/.cache/pip pip install --no-compile \
     -c backend/constraints-linux-py311.txt -r backend/requirements.txt && pip check
 
 COPY backend /app/backend
@@ -38,7 +27,7 @@ RUN useradd --create-home --shell /bin/bash appuser \
 
 RUN mkdir -p /app/.cache/huggingface && chown -R appuser:appuser /app/.cache
 USER appuser
-RUN python -c "import cv2, pdf2image, pypdfium2; from rapidocr_onnxruntime import RapidOCR; RapidOCR()"
+RUN pdftotext -v && python -c "import pymupdf, pypdfium2, fastembed, faiss, onnxruntime, psycopg"
 
 EXPOSE 8000
 

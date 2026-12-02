@@ -4,8 +4,7 @@ faiss-cpu==1.12.0
 fastembed==0.4.2
 pypdf==6.0.0
 pypdfium2==5.7.1
-pdf2image==1.17.0
-rapidocr-onnxruntime==1.2.3
+PyMuPDF==1.26.7
 langchain-core==0.3.86
 numpy>=1.26,<3
 onnxruntime>=1.17,<1.20

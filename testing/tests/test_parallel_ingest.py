@@ -1,4 +1,4 @@
-"""Deterministic ranges, bounded results, numerical integrity and selective OCR."""
+"""Deterministic ranges, bounded results, numerical integrity and strict native extraction."""
 import io
 import os
 import tempfile
@@ -44,8 +44,15 @@ class ParallelPipelineTests(unittest.TestCase):
             for i in range(20):
                 consumed.append(i)
                 yield i
+        second_finished = threading.Event()
+        def finish_out_of_order(n):
+            if n == 0:
+                self.assertTrue(second_finished.wait(5))
+            elif n == 1:
+                second_finished.set()
+            return n
         with ThreadPoolExecutor(3) as pool:
-            results=ordered_window(pool,lambda n:n,source(),3,lambda:None)
+            results=ordered_window(pool,finish_out_of_order,source(),3,lambda:None)
             self.assertEqual(next(results),0)
             self.assertEqual(consumed,[0,1,2])
             self.assertEqual(list(results),list(range(1,20)))
@@ -61,90 +68,72 @@ class ParallelPipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Invalid vector"):
                 ingest._embed_documents_parallel([d],model,None,None)
 
-    def test_mixed_pages_blank_pages_and_ocr_failure(self):
+    def test_mixed_pages_report_only_nonblank_unextractable_pages(self):
         with tempfile.TemporaryDirectory() as root:
-            path=Path(root)/"mixed.pdf"
-            writer=PdfWriter()
-            writer.add_page(PdfReader(io.BytesIO(text_pdf())).pages[0])
-            writer.add_blank_page(350,200)
-            writer.add_page(PdfReader(io.BytesIO(scan_pdf())).pages[0])
+            path = Path(root) / "mixed.pdf"
+            writer = PdfWriter()
+            for blob in [text_pdf(), None, scan_pdf(), None, scan_pdf()]:
+                if blob:
+                    writer.add_page(PdfReader(io.BytesIO(blob)).pages[0])
+                else:
+                    writer.add_blank_page(350, 200)
             writer.write(path)
-            with patch.object(ingest,"ocr_pdf",wraps=ingest.ocr_pdf) as ocr:
-                docs=ingest.process_pdf_range(str(path),0,3,fulltext_dir=root)
-                self.assertEqual([d.metadata["page_label"] for d in docs],[1,3])
-                self.assertTrue(docs[1].metadata["ocr"])
-                self.assertEqual([c.args[1] for c in ocr.call_args_list],[2,3])
-            with patch.object(ingest,"ocr_pdf",side_effect=RuntimeError("engine interrupted")):
-                with self.assertRaisesRegex(ValueError,"OCR failed on page 3"):
-                    ingest.process_pdf_range(str(path),2,3,fulltext_dir=root)
+            with self.assertRaises(ingest.UnextractablePages) as exc:
+                ingest.process_pdf_range(str(path), 0, 5, fulltext_dir=root)
+            self.assertEqual(exc.exception.pages, [3, 5])
+            self.assertFalse(list(Path(root).glob("*.txt")))
 
+    def test_sorted_native_fallbacks_preserve_rotated_table_and_unicode(self):
+        import pymupdf
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "selectable.pdf"
+            with pymupdf.open() as pdf:
+                page = pdf.new_page()
+                font = pymupdf.Font("helv")
+                page.insert_font(fontname="embedded", fontbuffer=font.buffer)
+                for y, label, value in [(60, "1. Sodium", "140 mmol/L"), (90, "2. β", "5 µg ± 1")]:
+                    page.insert_text((40, y), label, fontname="embedded")
+                    page.insert_text((220, y), value, fontname="embedded")
+                page.set_rotation(90)
+                pdf.save(path)
+            for engine in ("pymupdf", "pypdf", "pdftotext"):
+                from contextlib import ExitStack
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(ingest, "pdfium_pdf_range", return_value=[]))
+                    if engine != "pymupdf":
+                        stack.enter_context(patch("backend.pdf_native.mupdf_page", return_value=("", False)))
+                    if engine == "pdftotext":
+                        stack.enter_context(patch("pypdf._page.PageObject.extract_text", return_value=""))
+                    rows = ingest.process_pdf_range(str(path), 0, 1, fulltext_dir=root)
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0].metadata["extraction_method"], engine)
+                    text = rows[0].page_content
+                    self.assertEqual(text.count("Sodium"), 1)
+                    self.assertIn("µg", text)
+                    self.assertIn("±", text)
+                    self.assertIn("β", text)
+                    self.assertIn("mmol/L", text)
+
+    def test_two_columns_and_reversed_stream_order(self):
+        import pymupdf
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "columns.pdf"
+            with pymupdf.open() as pdf:
+                page = pdf.new_page()
+                page.insert_text((40, 60), "Left column opening\nLeft column conclusion")
+                page.insert_text((330, 60), "Right column opening\nRight column conclusion")
+                page = pdf.new_page()
+                page.insert_text((40, 180), "Second numbered section")
+                page.insert_text((40, 60), "First numbered section")
+                pdf.save(path)
+            rows = ingest.process_pdf_range(str(path), 0, 2, fulltext_dir=root)
+            self.assertEqual([r.metadata["page_label"] for r in rows], [1, 2])
+            columns, sections = [r.page_content for r in rows]
+            self.assertLess(columns.index("Left column conclusion"), columns.index("Right column opening"))
+            self.assertLess(sections.index("First numbered"), sections.index("Second numbered"))
 
     def test_explicit_reranker_configuration_reports_missing_extra(self):
         import sys
         with patch.object(ingest.rc,"CROSS_ENCODER_ENABLED",True), patch.object(ingest.rc.Resources,"_cross_encoder",None), patch.dict(sys.modules,{"sentence_transformers":None}):
             with self.assertRaisesRegex(RuntimeError,"requirements-rerank"):
                 ingest.rc.Resources.cross_encoder()
-
-    def test_ocr_pages_overlap_inside_one_range_and_keep_source_order(self):
-        with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(2) as executor:
-            path = Path(root) / "scan.pdf"
-            writer = PdfWriter()
-            for _ in range(3):
-                writer.add_blank_page(300, 200)
-            writer.write(path)
-            second_ready = threading.Event()
-            def recognize(path, first, last, *args, **kwargs):
-                if first == 1:
-                    self.assertTrue(second_ready.wait(5))
-                if first == 2:
-                    second_ready.set()
-                return [Document(page_content=f"Lecture page {first}", metadata={
-                    "page":first-1, "page_label":first, "ocr":True,
-                })]
-            with patch.object(ingest, "_ocr_pool", executor), patch.object(ingest, "OCR_MAX_WORKERS", 2), patch.object(ingest, "ocr_pdf", side_effect=recognize):
-                result = ingest.process_pdf_range(str(path), 0, 3, fulltext_dir=root)
-            self.assertEqual([(d.metadata["page_label"], d.page_content) for d in result],
-                             [(i, f"Lecture page {i}") for i in (1,2,3)])
-
-    def test_ocr_cancellation_drains_running_sibling_before_return(self):
-        with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(2) as executor:
-            path = Path(root)/"lecture.pdf"
-            writer = PdfWriter()
-            for _ in range(4):
-                writer.add_blank_page(200, 200)
-            writer.write(path)
-            cancel = threading.Event()
-            sibling_started = threading.Event()
-            sibling_finished = threading.Event()
-            def recognize(path, first, last, *args, **kwargs):
-                if first == 1:
-                    self.assertTrue(sibling_started.wait(5))
-                    cancel.set()
-                    raise ingest.IngestCancelled()
-                self.assertEqual(first, 2)
-                sibling_started.set()
-                self.assertTrue(cancel.wait(5))
-                sibling_finished.set()
-                return []
-            with patch.object(ingest, "_ocr_pool", executor), patch.object(ingest, "OCR_MAX_WORKERS", 2), patch.object(ingest, "ocr_pdf", side_effect=recognize):
-                with self.assertRaises(ingest.IngestCancelled):
-                    ingest.process_pdf_range(str(path), 0, 4, cancel_event=cancel, fulltext_dir=root)
-                self.assertTrue(sibling_finished.is_set())
-            self.assertFalse(list(Path(root).glob("*.txt")))
-
-    def test_large_scan_has_exclusive_raster_capacity(self):
-        started = threading.Event()
-        canceled = threading.Event()
-        def acquire():
-            started.set()
-            with ingest._ocr_raster_slot(2, canceled):
-                self.fail("Another allocation entered while a large raster held the budget")
-        with patch.dict(os.environ,{"OCR_PARALLEL_PIXEL_BUDGET":"10"}), ThreadPoolExecutor(1) as pool:
-            with ingest._ocr_raster_slot(30, None):
-                future = pool.submit(acquire)
-                self.assertTrue(started.wait(3))
-                canceled.set()
-                with self.assertRaises(ingest.IngestCancelled):
-                    future.result(timeout=3)
-            with ingest._ocr_raster_slot(10,None):
-                self.assertEqual(ingest._active_pixels,10)
