@@ -416,17 +416,31 @@ class ApiTests(unittest.TestCase):
         )
         data = io.BytesIO()
         image.save(data, format="PDF", resolution=120)
+        from pypdf import PdfReader
+        writer = PdfWriter()
+        for blob in (sample_pdf("native"), data.getvalue(), data.getvalue()):
+            writer.add_page(PdfReader(io.BytesIO(blob)).pages[0])
+        data = io.BytesIO()
+        writer.write(data)
+        self.enterContext(patch.object(ingest, "PAGE_BATCH_SIZE", 1))
+        self.run_job(self.upload("previous"))
         response = self.client.post(
             "/api/upload",
             headers=self.alice,
             files={"file": ("scan.pdf", data.getvalue())},
         )
         self.assertEqual(response.status_code, 200, response.text)
-        self.run_job(response.json())
-        owner = main.job_store.get_job(response.json()["job_id"])["owner_user_id"]
-        pages = list(Path(main.rc.collection_root(owner), "fulltext").glob("*.txt"))
-        self.assertEqual(len(pages), 1)
-        self.assertIn("STUDY", pages[0].read_text().upper())
+        job_id = response.json()["job_id"]
+        job = main.job_store.get_job(job_id)
+        active = Path(main.rc.collection_index(job["owner_user_id"]))
+        before = (active / "index.faiss").read_bytes()
+        self.assertFalse(ingest_worker.run_ingest_job(job_id, job["files"]))
+        state = main.job_store.get_job(job_id)
+        self.assertEqual(state["status"], "error")
+        self.assertIn("scan.pdf", state["detail"])
+        self.assertIn("pages 2, 3", state["detail"])
+        self.assertEqual(Path(job["files"][0]).read_bytes(), data.getvalue())
+        self.assertEqual((active / "index.faiss").read_bytes(), before)
 
     def test_selective_release_validates_all_owners_and_reserves(self):
         a = self.upload("alpha")

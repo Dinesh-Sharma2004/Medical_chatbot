@@ -46,7 +46,7 @@ def _execute(job_id, pdf_paths):
         def begin_commit(self):
             return (
                 job_store.put_job(
-                    job_id, {"status": "committing"}, expected={"processing"}
+                    job_id, {"status": "committing", "stage": "publishing"}, expected={"processing"}
                 )
                 is not None
             )

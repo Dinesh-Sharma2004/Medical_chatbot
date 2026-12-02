@@ -63,7 +63,6 @@ export default function DocumentRow({
       )}
       {jobs[d.job_id]?.total_pages > 0 && <small>
         {jobs[d.job_id].processed_pages || 0} / {jobs[d.job_id].total_pages} pages ·{" "}
-        {jobs[d.job_id].ocr_completed || 0} OCR checks completed ·{" "}
         {jobs[d.job_id].processed_chunks || 0} chunks ·{" "}
         {jobs[d.job_id].embedded_chunks || 0} embeddings
       </small>}

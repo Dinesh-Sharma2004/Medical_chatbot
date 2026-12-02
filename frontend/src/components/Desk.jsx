@@ -219,7 +219,8 @@ export function DeskHome({ user, go, children }) {
 }
 export function Status({ value }) {
   const labels = {
-    extracting: "Extracting pages", ocr:"Recognizing scanned text", chunking:"Preparing chunks", validating:"Validating index",
+    extracting: "Extracting pages", fallback: "Checking embedded text", text_validation: "Validating page text",
+    unextractable: "Unreadable page", chunking: "Preparing chunks", validating: "Validating index",
     embedding: "Generating embeddings",
     saving: "Building index",
     queued: "Queued",
@@ -229,7 +230,8 @@ export function Status({ value }) {
     error: "Failed",
     removed: "Index removed",
     processing: "Processing",
-    committing: "Validating index",
+    publishing: "Publishing index",
+    committing: "Publishing index",
   };
   return (
     <span className={"status s-" + value}>

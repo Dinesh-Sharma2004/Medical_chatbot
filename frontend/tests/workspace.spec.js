@@ -350,7 +350,9 @@ test("retains an expired PDF and recovers the indexing job after refresh", async
   });
   await page.route("**/api/upload/status/job", (r) =>
     r.fulfill({
-      json: {
+      json: status === "error" ? {
+        stage: "error", detail: "Native text extraction could not recover readable text from pages 2, 3.",
+      } : {
         stage: "embedding",
         detail: "Embedding 2 / 4 chunks",
         progress: 54,
@@ -367,6 +369,7 @@ test("retains an expired PDF and recovers the indexing job after refresh", async
   await expect(page.getByText("Embedding 2 / 4 chunks 54%")).toBeVisible();
   status = "error";
   await page.reload();
+  await expect(page.getByText(/could not recover readable text from pages 2, 3/)).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Re-index PDF" }),
   ).toBeVisible();

@@ -226,7 +226,7 @@ class IngestBatchingTests(unittest.TestCase):
         def mock_process_pdf(pdf_path, **kwargs):
             start = kwargs.get("start_page_idx", 0)
             if start == 15:
-                raise RuntimeError("OCR device failure")
+                raise RuntimeError("Native reader failure")
             return [
                 Document(
                     page_content="OK",
@@ -241,7 +241,7 @@ class IngestBatchingTests(unittest.TestCase):
                     
                     self.assertFalse(res["success"])
                     self.assertEqual(len(res["failed_batches"]), 1)
-                    self.assertIn("OCR device failure", res["failed_batches"][0])
+                    self.assertIn("Native reader failure", res["failed_batches"][0])
                     self.assertEqual(res["processed_chunks"], 1)
 
     def test_reverse_completion_order_survives_embedding_and_save(self):

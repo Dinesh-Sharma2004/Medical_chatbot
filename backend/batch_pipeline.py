@@ -1,5 +1,6 @@
 """Bounded, ordered coordination for CPU-isolated PDF page readers."""
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import json
 import subprocess
 import sys
@@ -35,10 +36,11 @@ class NativeReaders:
         self.local = threading.local()
         self.children = []
         self.lock = threading.Lock()
+        self.responses = ThreadPoolExecutor(thread_name_prefix="native-reader-io")
 
-    def read(self, path, start, end):
+    def read(self, path, start, end, engine="pdfium"):
         child = getattr(self.local, "child", None)
-        if child is None:
+        if child is None or child.poll() is not None:
             child = subprocess.Popen(
                 [sys.executable, str(Path(__file__).with_name("pdf_native.py"))],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
@@ -46,9 +48,15 @@ class NativeReaders:
             self.local.child = child
             with self.lock:
                 self.children.append(child)
-        child.stdin.write(json.dumps([path,start,end]) + "\n")
+        child.stdin.write(json.dumps([path,start,end,engine]) + "\n")
         child.stdin.flush()
-        reply = json.loads(child.stdout.readline())
+        future = self.responses.submit(child.stdout.readline)
+        try:
+            reply = json.loads(future.result(timeout=60))
+        except TimeoutError:
+            child.kill()
+            child.wait()
+            raise TimeoutError("Native page reader exceeded its time limit")
         if "error" in reply:
             raise ValueError("Native PDF reader: " + reply["error"])
         return reply["pages"]
@@ -58,10 +66,14 @@ class NativeReaders:
 
     def __exit__(self, *_):
         for child in self.children:
-            child.stdin.close()
+            try:
+                child.stdin.close()
+            except BrokenPipeError:
+                pass
             try:
                 child.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
             child.stdout.close()
+        self.responses.shutdown(wait=True)

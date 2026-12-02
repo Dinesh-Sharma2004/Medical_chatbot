@@ -14,7 +14,7 @@ Compose reads the repository-root .env file. .env.example and .env.production.ex
 | MODEL_DISCOVERY_ENABLED | Refresh allowlisted catalogue metadata from configured providers. Discovery is cached. |
 | EMBED_MODEL, EMBEDDING_DIMENSIONS | FastEmbed model and its dimension for capacity estimates. Changing an embedding space requires rebuilding indexes. |
 | EMBED_BATCH_SIZE, EMBED_MAX_CONCURRENCY, EMBED_THREADS | Embedding batch size and CPU concurrency |
-| PDF_PAGE_BATCH_SIZE, PDF_MAX_IN_FLIGHT_BATCHES, PDF_EXTRACTION_MAX_WORKERS, OCR_MAX_WORKERS | Pages per range, outstanding ranges, parallel readers and simultaneous OCR engines |
+| PDF_PAGE_BATCH_SIZE, PDF_MAX_IN_FLIGHT_BATCHES, PDF_EXTRACTION_MAX_WORKERS | Pages per range, outstanding ranges and parallel native readers |
 | INDEX_TTL_SECONDS | Defaults to 7200 seconds from successful publication. Retrieval checks expiry independently of sweep timing. |
 | INDEX_AUTO_CLEANUP_ENABLED, INDEX_CLEANUP_INTERVAL_SECONDS | Enable scheduled physical expiry and set sweep frequency, default 300 seconds |
 | DOCUMENT_MAX_FILE_SIZE_MB, DOCUMENT_MAX_COUNT_PER_USER, DOCUMENT_MAX_PAGES, MAX_UPLOAD_FILES | Individual and batch validation limits |
@@ -40,3 +40,7 @@ AI_MODEL_CATALOG_JSON='[{"provider":"groq","model_id":"openai/gpt-oss-20b"},{"pr
 ```
 
 For explicit CPU reranking install a compatible CPU-only PyTorch build plus backend/requirements-rerank.txt in a derived image, then set CROSS_ENCODER_ENABLED=true. The default deployment uses FastEmbed and FAISS without PyTorch.
+
+## Native PDF ingestion
+
+For the two-vCPU, 8 GB host, start with one RQ worker, one admitted job, one extraction worker and one concurrent embedding batch. The example environments set these limits. Keep the mounted data and index volumes and the existing PostgreSQL credentials when rebuilding. The worker tries PDFium, PyMuPDF, PyPDF and Poppler in that order. A nonblank page with no readable embedded text fails the submission and identifies its page number. Obtain a selectable-text original before retrying. Existing completed indexes remain available.
