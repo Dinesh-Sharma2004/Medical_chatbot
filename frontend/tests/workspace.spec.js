@@ -1,0 +1,355 @@
+import { test, expect } from "@playwright/test";
+import { PDFDocument } from "pdf-lib";
+import fs from "node:fs/promises";
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("medibot_auth_token", "test");
+    localStorage.setItem("medibot_chats_legacy", "sensitive legacy message");
+  });
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url()).pathname;
+    const payload = {
+      "/api/auth/me": {
+        user: { id: "a", name: "Student", email: "a@example.org" },
+      },
+      "/api/models": [
+        {
+          provider: "groq",
+          model_id: "test",
+          display_name: "test",
+          availability: "configured",
+          pricing_status: "unknown",
+        },
+      ],
+      "/api/health": { status: "ok" },
+      "/api/collections": [],
+      "/api/documents": {
+        documents: [
+          {
+            id: "doc",
+            filename: "Lecture.pdf",
+            status: "completed",
+            index_status: "completed",
+            size_bytes: 1000,
+            storage_bytes: 4000,
+            index_size_bytes: 3000,
+            created_at: 1,
+            pages: 1,
+            chunks: 1,
+            embeddings: 1,
+          },
+        ],
+        used_bytes: 4000,
+        reserved_bytes: 0,
+        limit_bytes: 1000000,
+      },
+      "/api/storage/summary": {
+        pdf_bytes: 1000,
+        user_index_bytes: 3000,
+        available_index_bytes: 10000,
+        physical_free: 10000000,
+        headroom_bytes: 1000,
+        temporary_reserved_bytes: 0,
+      },
+    };
+    if (url.includes("/duplicate/"))
+      return route.fulfill({ json: { document: null } });
+    if (url in payload) return route.fulfill({ json: payload[url] });
+    return route.fulfill({
+      status: 404,
+      json: { detail: "Unexpected API route" },
+    });
+  });
+});
+test("chat context, manual exports and refresh privacy", async ({ page }) => {
+  const requests = [];
+  await page.route("**/api/ask/stream", (route) => {
+    requests.push(route.request().postDataJSON());
+    const lines = [
+      {
+        type: "sources",
+        sources: [
+          {
+            doc_id: "d1",
+            filename: "Lecture.pdf",
+            page: 1,
+            snippet: "Snapshot evidence",
+          },
+        ],
+      },
+      { type: "partial", text: "Study response" },
+      { type: "done" },
+    ];
+    return route.fulfill({
+      contentType: "application/x-ndjson",
+      body: lines.map((x) => JSON.stringify(x)).join("\n") + "\n",
+    });
+  });
+  await page.goto("/chat");
+  const input = page.getByPlaceholder("Type your medical question...");
+  await input.fill("Private study question");
+  await input.press("Enter");
+  await expect(page.getByRole("button", { name: "Export chat" })).toBeVisible();
+  await input.fill("Explain further");
+  await input.press("Enter");
+  await expect.poll(() => requests.length).toBe(2);
+  expect(requests[1].history.map((m) => m.content)).toEqual([
+    "Private study question",
+    "Study response",
+  ]);
+  for (const format of ["md", "json"]) {
+    await page.getByLabel("Export format").selectOption(format);
+    const waiting = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export chat" }).click();
+    const file = await waiting;
+    const body = await fs.readFile(await file.path(), "utf8");
+    for (const value of [
+      "Private study question",
+      "Lecture.pdf",
+      "Snapshot evidence",
+      "groq",
+      "test",
+    ])
+      expect(body).toContain(value);
+  }
+  await page.evaluate(
+    () =>
+      (window.print = () => {
+        window.printedText = document.querySelector("#chat-print").textContent;
+      }),
+  );
+  await page.getByLabel("Export format").selectOption("pdf");
+  await page.getByRole("button", { name: "Export chat" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.printedText))
+    .toContain("Snapshot evidence");
+  expect(
+    await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
+  ).not.toContain("Private study question");
+  expect(
+    await page.evaluate(() => localStorage.getItem("medibot_chats_legacy")),
+  ).toBeNull();
+  await page.reload();
+  await expect(input).toBeVisible();
+  await expect(page.getByRole("button", { name: "Export chat" })).toHaveCount(
+    0,
+  );
+});
+test("insufficient preflight blocks file transfer and starts with no selections", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let uploads = 0;
+  await page.route("**/api/upload/batch", (r) => {
+    uploads++;
+    return r.abort();
+  });
+  await page.route("**/api/storage/preflight", (r) =>
+    r.fulfill({
+      json: {
+        fits: false,
+        available_index_bytes: 1000,
+        user_index_bytes: 3000,
+        estimated_index_low: 2000,
+        estimated_index_high: 3000,
+        pdf_required: 15,
+        temporary_bytes: 4000,
+        shortfall: 2000,
+      },
+    }),
+  );
+  await page.goto("/upload");
+  const sample = await PDFDocument.create();
+  sample.addPage();
+  await page.locator("input[type=file]").setInputFiles({
+    name: "test.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from(await sample.save()),
+  });
+  await expect(
+    page.getByText("Insufficient storage — action required"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Confirm upload" }),
+  ).toBeDisabled();
+  const box = page.getByRole("checkbox");
+  await expect(box).not.toBeChecked();
+  await box.check();
+  await expect(
+    page.getByRole("button", { name: "Review and delete selected indexes" }),
+  ).toBeEnabled();
+  let released = [];
+  await page.route("**/api/storage/prepare-upload", (r) => {
+    released = r.request().postDataJSON().remove_index_ids;
+    return r.fulfill({
+      json: {
+        reservation_id: "reservation",
+        expires_at: Date.now() / 1000 + 120,
+        estimate: {
+          fits: true,
+          available_index_bytes: 12000,
+          user_index_bytes: 0,
+          estimated_index_low: 2000,
+          estimated_index_high: 3000,
+          pdf_required: 15,
+          temporary_bytes: 4000,
+        },
+      },
+    });
+  });
+  page.once("dialog", (d) => d.accept());
+  await page
+    .getByRole("button", { name: "Review and delete selected indexes" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Confirm upload" }),
+  ).toBeEnabled();
+  expect(released).toEqual(["doc"]);
+  expect(uploads).toBe(0);
+});
+
+test("uses the chosen model and document subset and reveals the cited excerpt", async ({
+  page,
+}) => {
+  await page.route("**/api/documents", (r) =>
+    r.fulfill({
+      json: {
+        documents: ["first", "second"].map((id) => ({
+          id,
+          filename: id + ".pdf",
+          index_status: "completed",
+        })),
+      },
+    }),
+  );
+  await page.route("**/api/models", (r) =>
+    r.fulfill({
+      json: ["first", "second"].map((model_id) => ({
+        provider: "groq",
+        model_id,
+        display_name: model_id,
+        availability: "configured",
+      })),
+    }),
+  );
+  let sent;
+  await page.route("**/api/ask/stream", (r) => {
+    sent = r.request().postDataJSON();
+    return r.fulfill({
+      contentType: "application/x-ndjson",
+      body:
+        [
+          {
+            type: "sources",
+            sources: [
+              {
+                doc_id: "c",
+                page: 2,
+                filename: "first.pdf",
+                snippet: "An excerpt on page two.",
+              },
+            ],
+          },
+          { type: "partial", text: "**Grounded explanation**" },
+          { type: "done", provider: "groq", model: "second" },
+        ]
+          .map((item) => JSON.stringify(item))
+          .join("\n") + "\n",
+    });
+  });
+  await page.goto("/chat");
+  await page.getByLabel("second.pdf").uncheck();
+  await page.getByText("Model and study preferences").click();
+  await page.getByLabel("Study model").selectOption("groq/second");
+  await page.getByLabel("Study question").fill("Explain this page");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.getByText("An excerpt on page two.")).toBeVisible();
+  await expect(page.locator(".prose strong")).toHaveText(
+    "Grounded explanation",
+  );
+  expect(sent.document_ids).toEqual(["first"]);
+  expect(sent.model).toBe("second");
+});
+test("study activities handle a provider failure and reveal a retry result", async ({
+  page,
+}) => {
+  let attempts = 0;
+  await page.route("**/api/study", (r) =>
+    ++attempts === 1
+      ? r.fulfill({ status: 503, json: { detail: "Provider unavailable" } })
+      : r.fulfill({
+          json: {
+            item: {
+              question: "Practice question",
+              answer: "Practice answer",
+              explanation: "From the lecture.",
+            },
+            source: {
+              filename: "Lecture.pdf",
+              page: 3,
+              snippet: "Source text",
+            },
+          },
+        }),
+  );
+  await page.goto("/study");
+  const generate = page.getByRole("button", { name: "Generate", exact: true });
+  await generate.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await generate.click();
+  await page.getByRole("button", { name: "Reveal answer" }).click();
+  await expect(
+    page.getByText("Practice answer", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Needs revision" }).click();
+  await expect(
+    page.locator(".panel span").filter({ hasText: "Needs revision" }),
+  ).toBeVisible();
+});
+
+test("retains an expired PDF and recovers the indexing job after refresh", async ({
+  page,
+}) => {
+  let status = "expired";
+  const doc = () => ({
+    id: "doc",
+    filename: "Retained.pdf",
+    index_status: status,
+    status,
+    job_id: "job",
+    size_bytes: 1024,
+    index_size_bytes: 0,
+    created_at: 1,
+    index_expires_at: 2,
+  });
+  await page.route("**/api/documents", (r) =>
+    r.fulfill({ json: { documents: [doc()] } }),
+  );
+  await page.route("**/api/documents/doc/reindex", (r) => {
+    status = "processing";
+    return r.fulfill({ json: { job_id: "job" } });
+  });
+  await page.route("**/api/upload/status/job", (r) =>
+    r.fulfill({
+      json: {
+        stage: "embedding",
+        detail: "Embedding 2 / 4 chunks",
+        progress: 54,
+      },
+    }),
+  );
+  await page.goto("/upload");
+  await expect(
+    page.getByText("Your original PDF is available for re-indexing."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Re-index PDF" }).click();
+  await expect(page.getByRole("progressbar")).toHaveAttribute("value", "54");
+  await page.reload();
+  await expect(page.getByText("Embedding 2 / 4 chunks 54%")).toBeVisible();
+  status = "error";
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Re-index PDF" }),
+  ).toBeVisible();
+});

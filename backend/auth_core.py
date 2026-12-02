@@ -30,7 +30,7 @@ BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BACKEND_DIR, "data")
 
 from dotenv import load_dotenv
-load_dotenv(os.path.join(BACKEND_DIR, ".env"), override=True)
+load_dotenv(os.path.join(BACKEND_DIR, ".env"), override=False)
 
 AUTH_DB_PATH = os.getenv("AUTH_DB_PATH", os.path.join(DATA_DIR, "medibot_auth.sqlite3"))
 AUTH_DATABASE_URL = (
@@ -38,7 +38,7 @@ AUTH_DATABASE_URL = (
     or os.getenv("DATABASE_URL")
     or ""
 ).strip()
-AUTH_SECRET = os.getenv("AUTH_SECRET") or os.getenv("SECRET_KEY") or "dev-medibot-change-me"
+AUTH_SECRET = os.getenv("AUTH_SECRET") or os.getenv("SECRET_KEY") or secrets.token_urlsafe(48)
 TOKEN_TTL_SECONDS = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", str(60 * 60 * 24 * 7)))
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 
@@ -86,13 +86,10 @@ class GoogleLoginRequest(BaseModel):
     credential: str = Field(min_length=20)
 
 
-class ChatHistoryRequest(BaseModel):
-    messages: list[Dict[str, Any]] = Field(default_factory=list)
-
-
 def _sqlite_connect() -> sqlite3.Connection:
     os.makedirs(os.path.dirname(AUTH_DB_PATH), exist_ok=True)
     conn = sqlite3.connect(AUTH_DB_PATH, check_same_thread=False)
+    conn.execute("PRAGMA foreign_keys=ON")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -138,22 +135,12 @@ def init_auth_db() -> None:
             updated_at BIGINT NOT NULL
         )
     """
-    history_sql = """
-        CREATE TABLE IF NOT EXISTS chat_histories (
-            user_id TEXT PRIMARY KEY,
-            messages_json TEXT NOT NULL,
-            updated_at BIGINT NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-        )
-    """
-
     with _connect() as conn:
-        conn.execute(users_sql)
-        conn.execute(history_sql)
         if DB_BACKEND == "postgres":
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
-        else:
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
+            conn.execute("SELECT pg_advisory_xact_lock(69234117)")
+        conn.execute(users_sql)
+        from .library import initialize
+        initialize(conn)
 
 
 def _b64(data: bytes) -> str:
@@ -269,7 +256,6 @@ def auth_config():
 
 @router.post("/auth/register")
 def register(payload: RegisterRequest):
-    init_auth_db()
     now = int(time.time())
     user_id = secrets.token_urlsafe(18)
     placeholder = "%s" if DB_BACKEND == "postgres" else "?"
@@ -299,7 +285,6 @@ def register(payload: RegisterRequest):
 
 @router.post("/auth/login")
 def login(payload: LoginRequest):
-    init_auth_db()
     placeholder = "%s" if DB_BACKEND == "postgres" else "?"
     row = _one(f"SELECT * FROM users WHERE email = {placeholder}", (payload.email.lower(),))
     if not row or not verify_password(payload.password, row.get("password_hash")):
@@ -309,7 +294,6 @@ def login(payload: LoginRequest):
 
 @router.post("/auth/google")
 async def google_login(payload: GoogleLoginRequest):
-    init_auth_db()
     info = await verify_google_credential(payload.credential)
     email = info["email"].lower()
     now = int(time.time())
@@ -359,43 +343,3 @@ async def google_login(payload: GoogleLoginRequest):
 @router.get("/auth/me")
 def me(user: Dict[str, Any] = Depends(require_user)):
     return {"user": user, "storage": storage_label()}
-
-
-@router.get("/chat-history")
-def get_chat_history(user: Dict[str, Any] = Depends(require_user)):
-    init_auth_db()
-    placeholder = "%s" if DB_BACKEND == "postgres" else "?"
-    row = _one(
-        f"SELECT messages_json, updated_at FROM chat_histories WHERE user_id = {placeholder}",
-        (user["id"],),
-    )
-    if not row:
-        return {"messages": [], "updated_at": None, "storage": storage_label()}
-    return {"messages": json.loads(row["messages_json"]), "updated_at": row["updated_at"], "storage": storage_label()}
-
-
-@router.put("/chat-history")
-def save_chat_history(payload: ChatHistoryRequest, user: Dict[str, Any] = Depends(require_user)):
-    init_auth_db()
-    now = int(time.time())
-    messages_json = json.dumps(payload.messages[-250:], separators=(",", ":"))
-    placeholder = "%s" if DB_BACKEND == "postgres" else "?"
-
-    if DB_BACKEND == "postgres":
-        upsert_sql = f"""
-            INSERT INTO chat_histories (user_id, messages_json, updated_at)
-            VALUES ({placeholder}, {placeholder}, {placeholder})
-            ON CONFLICT(user_id) DO UPDATE
-            SET messages_json = EXCLUDED.messages_json, updated_at = EXCLUDED.updated_at
-        """
-    else:
-        upsert_sql = f"""
-            INSERT INTO chat_histories (user_id, messages_json, updated_at)
-            VALUES ({placeholder}, {placeholder}, {placeholder})
-            ON CONFLICT(user_id) DO UPDATE SET messages_json = excluded.messages_json, updated_at = excluded.updated_at
-        """
-
-    with _connect() as conn:
-        conn.execute(upsert_sql, (user["id"], messages_json, now))
-
-    return {"ok": True, "updated_at": now, "storage": storage_label()}

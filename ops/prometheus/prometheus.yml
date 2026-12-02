@@ -15,6 +15,4 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets:
-          - backend-1:8000
-          - backend-2:8000
-          - backend-3:8000
+          - api:8000

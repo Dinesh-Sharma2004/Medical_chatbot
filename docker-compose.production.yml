@@ -1,0 +1,11 @@
+services:
+  api:
+    mem_limit: 1500m
+  worker:
+    mem_limit: ${INGEST_WORKER_MEMORY_LIMIT:-1200m}
+  postgres:
+    mem_limit: 512m
+  redis:
+    mem_limit: 256m
+  frontend:
+    mem_limit: 96m

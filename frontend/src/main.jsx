@@ -1,3 +1,4 @@
+import { clearLegacyHistory } from "./services/chatStorage";
 // main.jsx
 import React from "react"
 import { createRoot } from "react-dom/client"
@@ -22,3 +23,5 @@ root.render(
     </BrowserRouter>
   </React.StrictMode>
 )
+
+clearLegacyHistory();

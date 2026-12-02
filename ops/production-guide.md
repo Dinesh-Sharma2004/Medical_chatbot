@@ -1,210 +1,46 @@
-# Production Setup Guide
+# Ubuntu operations
 
-This repository is organized for a production-style medical chatbot deployment with a split frontend/backend architecture.
+Install Docker Engine, Buildx and the Compose plugin for your Ubuntu version using Docker's [Ubuntu installation instructions](https://docs.docker.com/engine/install/ubuntu/). Use Linux containers. Place Docker's persistent volumes on the intended EBS filesystem, enable EBS encryption, and verify the mount after reboot. Keep TLS and secrets outside the image.
 
-## 1) Project Architecture
+For initial capacity planning, budget approximately 6 GB of RAM on the host with one worker, then measure your model and scanned-page workload. This is a planning allowance, not a benchmark. Monitoring, additional workers, large scans and optional rerankers need extra capacity. For an approximately 20 GB volume, the examples limit source PDFs globally to 4 GiB, indexes to 4 GiB, and preserve 2 GiB physical headroom. Space is also needed for images, model downloads, SQL, Redis AOF, temporary staging and the operating system. Adjust allowances to the actual available filesystem.
 
-```text
-browser
-  -> Ingress / Load Balancer
-    -> frontend service (React static app)
-    -> backend service (FastAPI + RAG + metrics, multi-replica)
-      -> persistent volume for uploaded PDFs
-      -> persistent volume for FAISS vector store
-      -> Prometheus / Grafana
+Copy .env.production.example to .env on a new host. Configure random independent URL-safe secrets, the provider allowlist, HTTPS ingress and volume backups. Start and inspect the stack locally on that host when deployment is authorized.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --build
+docker compose ps
+docker compose logs --tail 100 api worker maintenance
+docker compose exec api df -h /app/vectorstore /app/backend/data
+docker system df -v
+docker stats --no-stream
+docker compose exec api python -m backend.maintenance audit
+docker compose exec api python -m backend.maintenance dry-run
 ```
 
-### Suggested folder structure
+Audit reports missing files, mismatched manifests and FAISS counts, unknown tenant roots, legacy indexes and aged staging. Dry-run leaves files untouched. Repair is explicit and can remove aged unreferenced artifacts when the inventory is consistent and jobs are inactive. Scheduled sweeps expire indexes, recover abandoned reservations, and clean eligible temporary staging. Review audit output before running `python -m backend.maintenance repair`. Model cache contents require operator review before removal.
 
-```text
-backend/
-  main.py
-  ingest.py
-  rag_chain.py
-  requirements.txt
-frontend/
-  src/
-  nginx/
-docker/
-  backend.Dockerfile
-  frontend.Dockerfile
-k8s/
-  namespace.yaml
-  configmap.yaml
-  pvc.yaml
-  backend-*.yaml
-  frontend-*.yaml
-  ingress.yaml
-  monitoring/
-.gitlab-ci.yml
-ops/
-  production-guide.md
+### Backup and restore
+
+Use a maintenance window for a consistent database and volume backup. Stop ingress and writes, allow active jobs to complete, then stop the application processes. Leave PostgreSQL available for pg_dump. These Ubuntu examples use the local Docker project and service environment.
+
+```sh
+docker compose stop frontend api worker maintenance
+docker compose exec -T postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > medibot.pg.dump
+docker compose exec -T redis redis-cli SAVE
+docker compose stop redis postgres
 ```
 
-## 2) Docker
+At this point take an encrypted snapshot of the filesystem(s) containing **all** project named volumes. Keep the snapshot and database dump together with the Compose configuration and a separately protected copy of the environment secrets. Record the project name and UTC time. Restart with `docker compose up -d`. Never copy an actively modified FAISS generation and database independently as a consistent backup.
 
-The repository now ships with:
+For full recovery, restore the matched snapshot to an isolated host or disk, attach the same volume names and configuration, then start PostgreSQL and Redis. For a logical database recovery into a fresh PostgreSQL volume, after restoring the matching app and index volumes, use:
 
-- `docker/backend.Dockerfile` for the API and RAG pipeline.
-- `docker/frontend.Dockerfile` for a small NGINX-based React runtime.
-- `docker-compose.yml` for local backend/frontend orchestration.
-
-### Local run
-
-```bash
-docker compose up --build
+```sh
+docker compose up -d postgres redis
+docker compose exec -T postgres sh -c 'pg_restore --exit-on-error --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < medibot.pg.dump
+docker compose up -d
+docker compose exec api python -m backend.maintenance audit
 ```
 
-Open:
+Verify readiness, sign in, download a retained PDF and re-index a synthetic test document. Absolute expiry timestamps survive restoration. Old indexes can expire immediately. Rehearse restores separately before relying on backups.
 
-- Frontend: `http://localhost:8080`
-- Backend health: `http://localhost:8000/api/health`
-- Metrics: `http://localhost:8000/metrics`
-- Prometheus: `http://localhost:9090`
-- Grafana: `http://localhost:3000`
-
-## 3) CI/CD
-
-The GitLab pipeline does four things:
-
-1. Installs backend and frontend dependencies.
-2. Compiles the backend and builds the frontend.
-3. Builds and pushes Docker images to the GitLab Container Registry.
-4. Applies the Kubernetes manifests and updates image tags in-place.
-
-### Required GitLab CI/CD variables
-
-- `AWS_ACCESS_KEY_ID`
-- `AWS_SECRET_ACCESS_KEY`
-- `AWS_REGION`
-- `EKS_CLUSTER_NAME`
-- `GROQ_API_KEYS`
-
-Built-in GitLab registry variables used by the pipeline:
-
-- `CI_REGISTRY`
-- `CI_REGISTRY_USER`
-- `CI_REGISTRY_PASSWORD`
-- `CI_REGISTRY_IMAGE`
-
-The deploy job creates or updates:
-
-- `gitlab-registry` as the image pull secret in Kubernetes
-- `medical-chatbot-secrets` for `GROQ_API_KEYS`
-
-## 4) Kubernetes
-
-Use the manifests under `k8s/` as the base deployment.
-
-### Apply everything
-
-```bash
-kubectl apply -k k8s
-```
-
-### What is included
-
-- `Deployment` for backend and frontend.
-- `Service` objects for internal routing.
-- `Ingress` for public traffic.
-- `HPA` for autoscaling.
-- `PodDisruptionBudget` for rolling maintenance safety.
-- `PVC` for the PDF uploads and FAISS index.
-- Plain Kubernetes `Prometheus` and `Grafana` resources for local and portable monitoring.
-- Optional operator-specific `ServiceMonitor` and `PrometheusRule` overlay when Prometheus Operator is installed.
-
-### Local cluster overlay
-
-Build local images:
-
-```bash
-docker build -f docker/backend.Dockerfile -t medical-chatbot-backend:local .
-docker build -f docker/frontend.Dockerfile -t medical-chatbot-frontend:local .
-```
-
-Apply:
-
-```bash
-kubectl apply -k k8s/overlays/local
-```
-
-## 5) Deployment Flow
-
-```text
-git push
-  -> GitLab CI/CD
-    -> tests + build
-    -> docker build
-    -> push to GitLab Container Registry
-    -> kubectl apply -k k8s
-    -> rollout update
-    -> ingress routes live traffic
-```
-
-## 6) Monitoring and Scaling
-
-### Monitoring stack
-
-- Prometheus scrapes `/metrics` from the backend.
-- Grafana reads Prometheus for dashboards.
-- Alertmanager pages or notifies on latency and error thresholds.
-- OpenTelemetry can be added next for traces across API, retrieval, and model calls.
-
-### Scaling strategy
-
-- Frontend scales with pod replicas because it is static and cheap.
-- Backend scales on CPU and request load.
-- Document ingestion is the heaviest part, so it should stay on persistent storage and run with limited concurrency.
-- For very large ingest jobs, move ingestion to a worker queue or batch job.
-
-## 7) SLA, SLO, and SLI
-
-### Realistic SLA targets
-
-- Availability: `99.9%`
-- Non-AI API latency: `< 300ms p95`
-- RAG answer latency: `< 2-3s p95`
-- Error rate: `< 1%`
-- Throughput target: size it for expected peak chatbot traffic, then keep 30% headroom
-
-### Internal SLOs
-
-- Availability: `99.95%`
-- Non-AI API latency: `< 200ms p95`
-- RAG answer latency: `< 2s p95`
-- Error rate: `< 0.5%`
-
-### SLIs to measure
-
-- Request latency
-- Request success rate
-- Pod uptime
-- Ingestion completion success
-- Retrieval latency
-
-### Enforcement
-
-- Kubernetes liveness and readiness probes.
-- HPA for traffic bursts.
-- PodDisruptionBudget for maintenance safety.
-- Prometheus alerting rules for SLO burn or sustained degradation.
-- Ingress/body-size limits to prevent runaway uploads.
-- Rate limiting at the ingress or API gateway layer.
-
-## 8) Security
-
-- Store secrets in Kubernetes Secrets or AWS Secrets Manager.
-- Do not commit `.env` files.
-- Run containers as non-root.
-- Set resource requests and limits.
-- Restrict inbound traffic to Ingress only.
-- Add RBAC for admins, reviewers, and users when auth is introduced.
-
-## 9) Best path to production
-
-1. Run locally with `docker compose`.
-2. Deploy to a staging EKS cluster.
-3. Verify `/api/health` and `/metrics`.
-4. Load test upload + retrieval.
-5. Turn on alerts.
-6. Promote to production with blue-green or rolling deploys.
+`docker compose down` retains volumes. `docker compose down --volumes` permanently removes this project's named volumes. Do not use the latter as a routine restart.

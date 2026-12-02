@@ -1,85 +1,42 @@
 # Configuration
 
-```env
+Compose reads the repository-root .env file. .env.example and .env.production.example contain CPU defaults. Backend keys stay outside the frontend image. Use URL-safe secrets in interpolated PostgreSQL connection strings. Changing the password variable on an initialized volume does not rotate the PostgreSQL role password.
 
-## Authentication
+| Setting | Meaning |
+| --- | --- |
+| AUTH_SECRET, POSTGRES_PASSWORD | Required independent secrets. Keep AUTH_SECRET stable across replicas and restarts. |
+| POSTGRES_DB, POSTGRES_USER | Database and role initialized on the first volume startup |
+| GROQ_API_KEYS | Comma-separated Groq keys |
+| NVIDIA_NIM_API_KEY, OPENROUTER_API_KEY | Optional server-side provider credentials |
+| GROQ_BASE_URL, NVIDIA_NIM_BASE_URL, OPENROUTER_BASE_URL | Operator-controlled OpenAI-compatible base URLs |
+| DEFAULT_LLM_PROVIDER, DEFAULT_LLM_MODEL | Server defaults for requests without a selection |
+| AI_MODEL_CATALOG_JSON | Allowlist of objects with provider and model_id. Optional display name, pricing, context length and rate-limit annotations. |
+| MODEL_DISCOVERY_ENABLED | Refresh allowlisted catalogue metadata from configured providers. Discovery is cached. |
+| EMBED_MODEL, EMBEDDING_DIMENSIONS | FastEmbed model and its dimension for capacity estimates. Changing an embedding space requires rebuilding indexes. |
+| EMBED_BATCH_SIZE, EMBED_MAX_CONCURRENCY, EMBED_THREADS | Embedding batch size and CPU concurrency |
+| PDF_PAGE_BATCH_SIZE, PDF_MAX_IN_FLIGHT_BATCHES, PDF_EXTRACTION_MAX_WORKERS, OCR_MAX_WORKERS | Pages per range, outstanding ranges, parallel readers and simultaneous OCR engines |
+| INDEX_TTL_SECONDS | Defaults to 7200 seconds from successful publication. Retrieval checks expiry independently of sweep timing. |
+| INDEX_AUTO_CLEANUP_ENABLED, INDEX_CLEANUP_INTERVAL_SECONDS | Enable scheduled physical expiry and set sweep frequency, default 300 seconds |
+| DOCUMENT_MAX_FILE_SIZE_MB, DOCUMENT_MAX_COUNT_PER_USER, DOCUMENT_MAX_PAGES, MAX_UPLOAD_FILES | Individual and batch validation limits |
+| DOCUMENT_STORAGE_QUOTA_MB_PER_USER, DOCUMENT_MAX_TOTAL_STORAGE_MB | Original PDF quotas per user and globally. MAX_TOTAL_STORAGE_MB is a compatible alias. |
+| INDEX_STORAGE_QUOTA_MB_PER_USER, INDEX_STORAGE_GLOBAL_QUOTA_MB | Separate permanent index allowances |
+| STORAGE_RESERVED_HEADROOM_MB | Physical disk capacity withheld for the OS, databases, Docker, logs and other services |
+| STORAGE_ESTIMATION_SAFETY_FACTOR, ESTIMATED_PAGE_CHARS | Estimation controls. The calculation uses vector dimension, overlap, text volume, overhead and observed owner-specific size ratios. |
+| STORAGE_RESERVATION_TTL_SECONDS | Expiry of unconsumed upload tickets and minimum age before abandoned-job recovery |
+| TEMP_FILE_TTL_SECONDS, STORAGE_RECONCILIATION_ENABLED | Staging cleanup grace and periodic integrity audit |
+| DOCUMENT_RETENTION_DAYS | Zero retains source PDFs until explicit deletion. A positive value opts into a separate PDF age policy. |
+| UPLOAD_JOB_TTL_SECONDS | Expiration of terminal Redis job metadata |
+| CORS_ORIGINS | Comma-separated browser origins for separate frontend development |
+| FRONTEND_HOST_PORT | Published frontend port, default 8080 |
+| GRAFANA_ADMIN_PASSWORD, GRAFANA_DISABLE_INITIAL_ADMIN_CREATION | For optional monitoring, set GRAFANA_DISABLE_INITIAL_ADMIN_CREATION=false and supply a strong password to create an initial admin. |
 
-Medibot supports email/password authentication locally and optionally Google Sign-In.
+### Provider example
 
-## Local Development
+Configure the exact model IDs enabled in your provider account. This example enables the existing Groq default and OpenRouter's free router. NVIDIA model IDs use provider value `nvidia`. Add an allowlist entry with the ID provisioned for your NIM account. A configured API key is distinct from verified model access. Pricing defaults to unknown.
 
-If `AUTH_DATABASE_URL` is not configured, the backend falls back to:
-
-```text
-backend/data/medibot_auth.sqlite3
+```dotenv
+DEFAULT_LLM_PROVIDER=groq
+AI_MODEL_CATALOG_JSON='[{"provider":"groq","model_id":"openai/gpt-oss-20b"},{"provider":"openrouter","model_id":"openrouter/free","free_confirmed":true,"pricing_status":"free-rate-limited"}]'
 ```
 
-## Production
-
-Configure PostgreSQL:
-
-```env
-AUTH_DATABASE_URL=postgresql://...
-```
-
-Recommended:
-
-```env
-AUTH_SECRET=<strong-random-secret>
-AUTH_DATABASE_URL=<postgresql-connection-string>
-GOOGLE_CLIENT_ID=<google-client-id>
-```
-
----
-
-## Model Configuration
-
-## Embeddings
-
-Default model:
-
-```text
-BAAI/bge-small-en-v1.5
-```
-
-Configure:
-
-```env
-EMBED_MODEL=BAAI/bge-small-en-v1.5
-```
-
-## Groq
-
-Default model:
-
-```env
-GROQ_MODEL=llama-3.1-8b-instant
-```
-
-Multiple API keys are supported:
-
-```env
-GROQ_API_KEYS=key1,key2,key3
-```
-
----
-
-## Ingestion Configuration
-
-Recommended local indexing settings:
-
-```env
-EMBED_BATCH_SIZE=32
-EMBED_THREADS=4
-EMBED_PARALLEL=2
-INGEST_MAX_WORKERS=8
-```
-
-For memory-constrained environments:
-
-```env
-EMBED_BATCH_SIZE=4
-RAG_MAX_PDF_PAGES=80
-```
-
----
+For explicit CPU reranking install a compatible CPU-only PyTorch build plus backend/requirements-rerank.txt in a derived image, then set CROSS_ENCODER_ENABLED=true. The default deployment uses FastEmbed and FAISS without PyTorch.

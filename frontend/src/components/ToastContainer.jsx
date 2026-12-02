@@ -12,7 +12,7 @@ export function pushToast({ title, msg, type = "info" }) {
         msg,
         type,
       },
-    })
+    }),
   );
 }
 
@@ -34,25 +34,14 @@ export default function ToastContainer() {
     return () => window.removeEventListener("medibot_toast", handler);
   }, []);
 
-  const colors = {
-    info: "bg-blue-600",
-    success: "bg-green-600",
-    error: "bg-red-600",
-    warning: "bg-yellow-600",
-  };
-
   return (
-    <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none">
+    <aside aria-live="polite" className="toasts">
       {toasts.map((t) => (
-        <div
-          key={t.id}
-          className={`pointer-events-auto w-72 px-4 py-3 rounded-xl shadow-lg text-white ${colors[t.type]}
-                     animate-slide-up`}
-        >
-          <div className="font-semibold">{t.title}</div>
-          <div className="text-sm opacity-90">{t.msg}</div>
+        <div key={t.id} className="panel">
+          <strong>{t.title}</strong>
+          <p>{t.msg}</p>
         </div>
       ))}
-    </div>
+    </aside>
   );
 }

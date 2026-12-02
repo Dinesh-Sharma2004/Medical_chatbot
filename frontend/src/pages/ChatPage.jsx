@@ -1,658 +1,533 @@
-import React, { useEffect, useState, useRef, useCallback } from "react";
-import { health, fetchSourcePdf } from "../api";
-import { pushToast } from "../components/ToastContainer";
-import ChatInput from "../components/ChatInput";
-import EmptyState from "../components/EmptyState";
-import ChatHistorySidebar from "../components/ChatHistorySidebar";
-import { useChatHistory } from "../hooks/useChatHistory";
+import React, { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  BookOpen,
+  MessageCircle,
+  Send,
+  Square,
+  Trash2,
+  FileText,
+  Copy,
+  RotateCcw,
+} from "lucide-react";
+import { requestApi, fetchSourcePdf } from "../api";
 import { useAskStream } from "../hooks/useAskStream";
-import { chatStorage } from "../services/chatStorage";
-import { exportChatToPdf } from "../services/pdfExport";
-import { Sparkles, Database, ExternalLink, ArrowDown, Info } from "lucide-react";
+import { useMultiUpload } from "../hooks/useMultiUpload";
+import { remaining } from "../components/Desk";
+import { exportChat, renderStudyText } from "../services/pdfExport";
+import { pushToast } from "../components/ToastContainer";
 
-export default function ChatPage({ token, user }) {
-  const getUserId = () => user?.id || user?.email || "anonymous";
-  const userId = getUserId();
-
-  const [initialMode, setInitialMode] = useState("basic");
-  const {
-    chats,
-    activeChatId,
-    activeChat,
-    selectChat,
-    createNewChat,
-    saveChat,
-    deleteChat,
-    renameChat,
-    clearAllChats,
-  } = useChatHistory(userId, "basic");
-
-  const currentMode = activeChat ? activeChat.mode : initialMode;
-  // MUST be declared before `messages` which reads it (avoids TDZ crash)
-  const [streamingMessages, setStreamingMessages] = useState(null);
-  const streamingMessagesRef = useRef(null);
-  // Use streamingMessages when actively streaming, else use persisted messages
-  const messages = streamingMessages ?? (activeChat ? activeChat.messages : []);
-
+function RichText({ text }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    renderStudyText(ref.current, text);
+  }, [text]);
+  return <div className="prose" ref={ref} />;
+}
+function Evidence({ sources, token, panelRef }) {
+  async function open(s) {
+    try {
+      const url = URL.createObjectURL(await fetchSourcePdf(s.docId, token));
+      const a = document.createElement("a");
+      a.href = url + "#page=" + s.page;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) {
+      pushToast({ title: "Source unavailable", msg: e.message, type: "error" });
+    }
+  }
+  return (
+    <details
+      ref={panelRef}
+      open={window.innerWidth > 850}
+      className="chat-side"
+    >
+      <summary>
+        <BookOpen size={17} /> Answer sources
+      </summary>
+      {sources.length ? (
+        sources.map((s, i) => (
+          <section key={i}>
+            <button onClick={() => open(s)}>
+              {s.filename} · p. {s.page}
+            </button>
+            <blockquote>{s.snippet}</blockquote>
+          </section>
+        ))
+      ) : (
+        <p>
+          Cited pages and excerpts appear here when an answer uses your PDFs.
+        </p>
+      )}
+    </details>
+  );
+}
+export default function ChatPage({ token, history }) {
+  const { activeChat, createNewChat, saveChat, clearAllChats } = history;
+  const [params] = useSearchParams(),
+    [picked, setPicked] = useState(() =>
+      params.has("doc") ? [params.get("doc")] : null,
+    );
+  const { library, error } = useMultiUpload(token);
+  const [collections, setCollections] = useState([]);
+  const [collection, setCollection] = useState("");
+  const docs = (library?.documents || []).filter(
+    (d) =>
+      d.index_status === "completed" &&
+      remaining(d) !== "Expired" &&
+      (!collection || d.collection_id === collection),
+  );
+  const [models, setModels] = useState([]),
+    [modelError, setModelError] = useState(""),
+    [chosen, setChosen] = useState(""),
+    [backup, setBackup] = useState("");
+  const [input, setInput] = useState(""),
+    [draft, setDraft] = useState(null),
+    [mode, setMode] = useState("basic"),
+    [style, setStyle] = useState(""),
+    [format, setFormat] = useState("md"),
+    [sourceIndex, setSourceIndex] = useState(null);
   const { ask, isLoading, cancel } = useAskStream(token);
-  const [pdfLoading, setPdfLoading] = useState({});
-  const [input, setInput] = useState("");
-
-  // Request isolation states
-  const [activeRequestId, setActiveRequestId] = useState(null);
-  const [activeMessageId, setActiveMessageId] = useState(null);
-
-  const activeRequestIdRef = useRef(null);
+  const request = useRef(null),
+    bottom = useRef(null);
   useEffect(() => {
-    activeRequestIdRef.current = activeRequestId;
-  }, [activeRequestId]);
-
-  useEffect(() => {
-    streamingMessagesRef.current = streamingMessages;
-  }, [streamingMessages]);
-  // Keep a ref to reqId that is set synchronously (avoids async setState gap)
-  const currentReqIdRef = useRef(null);
-
-  const chatRef = useRef(null);
-  const scrollLockRef = useRef(false);
-  const [showScrollButton, setShowScrollButton] = useState(false);
-
-  useEffect(() => {
-    health().catch(() => console.warn("Health check failed"));
-  }, []);
-
-  // Scrolling
-  const scrollToBottom = useCallback((smooth = true) => {
-    const el = chatRef.current;
-    if (!el) return;
-    el.scrollTo({
-      top: el.scrollHeight,
-      behavior: smooth ? "smooth" : "auto",
-    });
-  }, []);
-
-  const handleScroll = useCallback(() => {
-    const el = chatRef.current;
-    if (!el) return;
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 50;
-    scrollLockRef.current = !atBottom;
-    setShowScrollButton(!atBottom);
-  }, []);
-
-  useEffect(() => {
-    const el = chatRef.current;
-    if (!el) return;
-    el.addEventListener("scroll", handleScroll);
-    return () => el.removeEventListener("scroll", handleScroll);
-  }, [handleScroll]);
-
-  useEffect(() => {
-    const el = chatRef.current;
-    if (!el) return;
-    const observer = new MutationObserver(() => {
-      if (!scrollLockRef.current) scrollToBottom(true);
-    });
-    observer.observe(el, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, [scrollToBottom]);
-
-  // Clean up streaming on unmount
-  useEffect(() => {
+    let live = true;
+    requestApi(token, "/collections")
+      .then((rows) => {
+        if (live) setCollections(rows);
+      })
+      .catch((e) => {
+        if (live) setModelError(e.message);
+      });
+    requestApi(token, "/models")
+      .then((r) => {
+        if (live) setModels(r);
+      })
+      .catch((e) => {
+        if (live) setModelError(e.message);
+      });
     return () => {
+      live = false;
+      request.current = null;
       cancel();
     };
-  }, [cancel]);
-
-  // Helpers for citations formatting
-  function sourceCacheKey(source = {}) {
-    return `${source.pageKey || source.docId || source.filename || "source"}:${source.page || "?"}`;
+  }, [token, cancel]);
+  const modelKey = (m) => m.provider + "/" + m.model_id;
+  const available = models.filter((m) => m.availability === "configured"),
+    model = chosen
+      ? available.find((m) => modelKey(m) === chosen)
+      : available[0],
+    fallback = available.find((m) => modelKey(m) === backup && m !== model);
+  const turns = draft || activeChat?.messages || [];
+  const panelRef = useRef(null),
+    transcript = useRef(null),
+    following = useRef(true);
+  useEffect(() => {
+    if (following.current && transcript.current)
+      transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [turns]);
+  const evidence =
+    turns[sourceIndex]?.sources ||
+    [...turns].reverse().find((m) => m.sources?.length)?.sources ||
+    [];
+  const ids = picked?.filter((id) => docs.some((d) => d.id === id));
+  const canSend = Boolean(model && docs.length && (ids == null || ids.length));
+  function stop() {
+    request.current = null;
+    cancel();
+    setDraft(null);
   }
-
-  function cleanReasoning(text = "") {
-    let clean = text.replace(/<think>[\s\S]*?<\/think>/g, "");
-    const thinkIdx = clean.indexOf("<think>");
-    if (thinkIdx >= 0) {
-      clean = clean.substring(0, thinkIdx);
-    }
-    return clean;
-  }
-
-  function renderFormattedMessage(text) {
-    if (!text) return null;
-    let cleanText = cleanReasoning(text);
-    cleanText = cleanText.replace(/\s*\[Evidence\s*\d+(?:\s*,\s*\d+)*\]/gi, "");
-    cleanText = cleanText.replace(/\s*\[p\.?\s*\d+(?:\s*,\s*\d+)*\]/gi, "");
-    cleanText = cleanText.replace(/\s*\[Evidence\s+[^\]]+\]/gi, "");
-    cleanText = cleanText.replace(/\s*\[p\.?\s+[^\]]+\]/gi, "");
-    return cleanText;
-  }
-
-  function normalizeRawSources(items = []) {
-    return (items || []).map((s, index) => {
-      const page = Number(s.page || s.page_number || s.page_label || s.pageLabel || s.p || s.raw_page || 0) || 0;
-      return {
-        id: `${s.page_key || s.doc_id || s.docId || s.filename || "source"}:${page || index}`,
-        page,
-        rawPage: s.raw_page,
-        pageLabel: s.page_label || s.pageLabel,
-        filename: s.filename,
-        docId: s.doc_id || s.docId,
-        pageKey: s.page_key || s.pageKey,
-        citation: s.citation,
-        snippet: s.snippet || s.text || "",
-        highlight: s.highlight || s.snippet || s.text || "",
-        matchScore: s.match_score,
-        rank: s.rank,
-        score: s.score,
-        matchedTerms: Array.isArray(s.matched_terms) ? s.matched_terms : [],
-      };
+  async function send(regenerate = false) {
+    const prior = activeChat?.messages || [],
+      base = regenerate ? prior.slice(0, -2) : prior;
+    const question = regenerate ? prior.at(-2)?.content : input.trim();
+    if (!question || !canSend || isLoading) return;
+    const id = activeChat?.chatId || createNewChat(mode),
+      rid = crypto.randomUUID?.() || String(Date.now());
+    request.current = rid;
+    setInput("");
+    setSourceIndex(null);
+    const selection = { provider: model.provider, model: model.model_id };
+    const rows = [
+      ...base,
+      { role: "user", content: question, timestamp: Date.now() },
+    ];
+    const bot = { role: "assistant", timestamp: Date.now(), ...selection };
+    const sources = (items) =>
+      (items || [])
+        .map((s) => ({
+          ...s,
+          docId: s.docId || s.doc_id,
+          page: Number(s.page || s.page_number),
+          snippet: s.snippet || s.text || "",
+        }))
+        .filter((s) => s.page && s.docId);
+    saveChat(id, rows, mode, selection);
+    setDraft([...rows, { ...bot, content: "", status: "streaming" }]);
+    const finish = (content, status, items, used = {}) => {
+      if (request.current !== rid) return;
+      saveChat(
+        id,
+        [
+          ...rows,
+          {
+            ...bot,
+            provider: used.provider || bot.provider,
+            model: used.model || bot.model,
+            content,
+            status,
+            sources: sources(items),
+          },
+        ],
+        mode,
+        selection,
+      );
+      request.current = null;
+      setDraft(null);
+    };
+    await ask(question, mode, {
+      requestId: rid,
+      ...selection,
+      history: base,
+      study_style: style,
+      document_ids: ids,
+      collection_id: collection || undefined,
+      fallback_provider: fallback?.provider,
+      fallback_model: fallback?.model_id,
+      onChunk: (text, items) => {
+        if (request.current === rid)
+          setDraft([
+            ...rows,
+            {
+              ...bot,
+              content: text,
+              status: "streaming",
+              sources: sources(items),
+            },
+          ]);
+      },
+      onDone: (text, items, used) => finish(text, "completed", items, used),
+      onError: (msg) => finish(msg, "failed", []),
     });
   }
-
-  function normalizeSources(items = []) {
-    const seen = new Set();
-    return (items || [])
-      .map((s, index) => {
-        const page = Number(s.page || s.page_number || s.page_label || s.pageLabel || s.p || s.raw_page || 0) || 0;
-        const normalized = {
-          id: `${s.page_key || s.doc_id || s.docId || s.filename || "source"}:${page || index}`,
-          page,
-          rawPage: s.raw_page,
-          pageLabel: s.page_label || s.pageLabel,
-          filename: s.filename,
-          docId: s.doc_id || s.docId,
-          pageKey: s.page_key || s.pageKey,
-          citation: s.citation,
-          snippet: s.snippet || s.text || "",
-          highlight: s.highlight || s.snippet || s.text || "",
-          matchScore: s.match_score,
-          rank: s.rank,
-          score: s.score,
-          matchedTerms: Array.isArray(s.matched_terms) ? s.matched_terms : [],
-        };
-        normalized.cacheKey = sourceCacheKey(normalized);
-        return normalized;
-      })
-      .filter((s) => {
-        const key = s.cacheKey;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return s.page && s.docId;
-      });
-  }
-
-  // === 🔹 Send Message ===
-  const sendMessage = async () => {
-    const question = input.trim();
-    if (!question) return;
-
-    const reqId = "req-" + Date.now() + "-" + Math.random().toString(36).substring(2, 11);
-    const userMsgId = "msg-" + Date.now() + "-user";
-    const botMsgId  = "msg-" + Date.now() + "-bot";
-
-    const userMsg = {
-      messageId: userMsgId,
-      role: "user",
-      content: question,
-      timestamp: Date.now()
-    };
-
-    const botMsg = {
-      messageId: botMsgId,
-      role: "bot",
-      content: "",
-      streaming: true,
-      requestId: reqId,
-      status: "pending",
-      timestamp: Date.now(),
-      sources: []
-    };
-
-    let targetChatId = activeChatId;
-    if (!targetChatId) {
-      targetChatId = createNewChat(currentMode);
-    }
-
-    const baseMessages = activeChat ? activeChat.messages : [];
-    const initialMessages = [...baseMessages, userMsg, botMsg];
-
-    // Set synchronously so the ref guard works before any async gap
-    currentReqIdRef.current = reqId;
-    activeRequestIdRef.current = reqId;
-
-    setActiveRequestId(reqId);
-    setActiveMessageId(botMsgId);
-    streamingMessagesRef.current = initialMessages;
-    setStreamingMessages(initialMessages);  // show user msg + thinking placeholder immediately
-    setInput("");
-
-    // Persist initial state (user msg + empty bot placeholder)
-    saveChat(targetChatId, initialMessages, currentMode);
-
-    try {
-      await ask(question, currentMode, {
-        requestId: reqId,
-        onChunk: (text, rawSources) => {
-          // Guard: ignore if a newer request has started
-          if (currentReqIdRef.current !== reqId) return;
-
-          setStreamingMessages(prev => {
-            if (!prev) return prev;
-            const nextMessages = prev.map(m =>
-              m.messageId === botMsgId
-                ? { ...m, content: text, status: "streaming", sources: normalizeSources(rawSources) }
-                : m
-            );
-            streamingMessagesRef.current = nextMessages;
-            return nextMessages;
-          });
-        },
-
-        onDone: (text, rawSources) => {
-          if (currentReqIdRef.current !== reqId) return;
-
-          const latestMessages = streamingMessagesRef.current ?? initialMessages;
-          const streamedBotMessage = latestMessages.find((m) => m.messageId === botMsgId);
-          const finalText = text.trim() || streamedBotMessage?.content?.trim() || "";
-
-          const finalMsgs = latestMessages.map(m =>
-            m.messageId === botMsgId
-              ? {
-                  ...m,
-                  content: finalText,
-                  streaming: false,
-                  status: "completed",
-                  sources: normalizeSources(rawSources),
-                  rawSources: normalizeRawSources(rawSources)
-                }
-              : m
-          );
-
-          // Persist completed conversation to localStorage
-          saveChat(targetChatId, finalMsgs, currentMode);
-          streamingMessagesRef.current = null;
-          setStreamingMessages(null);  // hand back control to persisted state
-          currentReqIdRef.current = null;
-          setActiveRequestId(null);
-          setActiveMessageId(null);
-          setTimeout(() => scrollToBottom(false), 100);
-        },
-
-        onError: (errText, isTimeout = false) => {
-          if (currentReqIdRef.current !== reqId) return;
-
-          const latestMessages = streamingMessagesRef.current ?? initialMessages;
-          const errMsgs = latestMessages.map(m =>
-            m.messageId === botMsgId
-              ? { ...m, content: errText, streaming: false, status: isTimeout ? "timed_out" : "failed", sources: [] }
-              : m
-          );
-
-          saveChat(targetChatId, errMsgs, currentMode);
-          streamingMessagesRef.current = null;
-          setStreamingMessages(null);
-          currentReqIdRef.current = null;
-          setActiveRequestId(null);
-          setActiveMessageId(null);
-        }
-      });
-    } catch (err) {
-      if (currentReqIdRef.current === reqId) {
-        currentReqIdRef.current = null;
-        setStreamingMessages(null);
-        setActiveRequestId(null);
-        setActiveMessageId(null);
-      }
-    }
-  };
-
-  const handleCancel = () => {
-    cancel();
-    currentReqIdRef.current = null;
-    // Remove the in-progress bot message from streaming state, then persist
-    if (activeChatId && activeMessageId) {
-      const clearedMsgs = (streamingMessagesRef.current ?? []).filter(m => m.messageId !== activeMessageId);
-      if (clearedMsgs.length > 0) saveChat(activeChatId, clearedMsgs, currentMode);
-    }
-    streamingMessagesRef.current = null;
-    setStreamingMessages(null);
-    setActiveRequestId(null);
-    setActiveMessageId(null);
-  };
-
-  const handleNewChat = () => {
-    if (activeRequestId) {
-      handleCancel();
-    }
-    createNewChat(currentMode);
-  };
-
-  const handleSelectChat = (chatId) => {
-    if (activeRequestId) {
-      handleCancel();
-    }
-    selectChat(chatId);
-  };
-
-  const handleModeChange = (newMode) => {
-    if (activeChatId && activeChat) {
-      saveChat(activeChatId, messages, newMode);
-    } else {
-      setInitialMode(newMode);
-    }
-  };
-
-  const handleExportPdf = () => {
-    if (activeChat) {
-      exportChatToPdf(activeChat);
-    }
-  };
-
-  // === 🔹 Open PDF Source Page ===
-  async function openSourcePdf(source) {
-    const key = sourceCacheKey(source);
-    if (!source.docId || pdfLoading[key]) return;
-
-    setPdfLoading((prev) => ({ ...prev, [key]: true }));
-    try {
-      const blob = await fetchSourcePdf(source.docId, token);
-      const url = window.URL.createObjectURL(blob);
-      const page = Number(source.pageLabel || source.page || 1);
-      const targetUrl = `${url}#page=${page}`;
-      window.open(targetUrl, "_blank", "noopener,noreferrer");
-      window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
-    } catch (error) {
-      pushToast({
-        type: "error",
-        title: "Source unavailable",
-        msg: error?.message || "Failed to open source PDF",
-      });
-    } finally {
-      setPdfLoading((prev) => ({ ...prev, [key]: false }));
-    }
-  }
-
   return (
-    <div className="w-full max-w-[95%] mx-auto h-[calc(100vh-130px)] flex flex-col">
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 flex-1 min-h-0">
-        
-        {/* Chat History Sidebar */}
-        <ChatHistorySidebar
-          chats={chats}
-          activeChatId={activeChatId}
-          onSelectChat={handleSelectChat}
-          onNewChat={handleNewChat}
-          onDeleteChat={deleteChat}
-          onRenameChat={renameChat}
-          onClearAll={clearAllChats}
-        />
-
-        {/* Chat Column */}
-        <div className="lg:col-span-4 flex flex-col h-full min-h-0 relative">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border-2 
-                          border-gray-200 dark:border-cyan-500/20 flex flex-col flex-1 min-h-0">
-
-            {/* Header */}
-            <div
-              className={`bg-gradient-to-r ${
-                currentMode === "basic"
-                  ? "from-blue-600 to-cyan-600"
-                  : "from-purple-600 to-pink-600"
-              } p-4 flex items-center justify-between rounded-t-2xl`}
-            >
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-white/20 rounded-xl backdrop-blur-sm shadow-md">
-                  {currentMode === "basic" ? (
-                    <Database className="w-5 h-5 text-white" />
-                  ) : (
-                    <Sparkles className="w-5 h-5 text-white" />
-                  )}
-                </div>
-                <div>
-                  <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                    MediBot – Medical RAG Assistant
-                    <Sparkles className="w-4 h-4 animate-pulse" />
-                  </h2>
-                  <p className="text-xs text-white/90 font-medium">
-                    {currentMode === "basic" ? "Basic RAG" : "Optimized RAG"} •{" "}
-                    {messages.length} messages
-                  </p>
-                </div>
-              </div>
-
-              {activeChat && messages.length > 0 && (
+    <>
+      <div className="section-head">
+        <div>
+          <h1>Study chat</h1>
+          <p>
+            Questions and answers stay in this tab. Export a copy before
+            refreshing.
+          </p>
+        </div>
+      </div>
+      <div className="chat-grid">
+        <details open={window.innerWidth > 850} className="chat-side">
+          <summary>
+            <FileText size={17} /> Document context
+          </summary>
+          {collections.length > 0 && (
+            <label>
+              Subject
+              <select
+                value={collection}
+                onChange={(e) => {
+                  setCollection(e.target.value);
+                  setPicked(null);
+                }}
+              >
+                <option value="">All subjects</option>
+                {collections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={picked === null}
+              onChange={() => setPicked(picked === null ? [] : null)}
+            />
+            All indexed PDFs
+          </label>
+          {docs.map((d) => (
+            <label className="check" key={d.id}>
+              <input
+                type="checkbox"
+                checked={picked === null || ids.includes(d.id)}
+                onChange={(e) => {
+                  const list = ids || docs.map((x) => x.id);
+                  setPicked(
+                    e.target.checked
+                      ? [...list, d.id]
+                      : list.filter((x) => x !== d.id),
+                  );
+                }}
+              />
+              <span>
+                {d.filename}
+                <small>Indexed · {remaining(d)}</small>
+              </span>
+            </label>
+          ))}
+          {!docs.length && (
+            <p>
+              {error ||
+                (!library ? "Loading documents…" : "No active indexes.")}{" "}
+              <Link to="/upload">Open library</Link>
+            </p>
+          )}
+        </details>
+        <div className="conversation">
+          <div className="chat-actions">
+            <label>
+              Export format{" "}
+              <select
+                aria-label="Export format"
+                value={format}
+                onChange={(e) => setFormat(e.target.value)}
+              >
+                <option value="md">Markdown</option>
+                <option value="pdf">PDF</option>
+                <option value="json">JSON</option>
+              </select>
+            </label>
+            {activeChat?.messages.length > 0 && (
+              <>
                 <button
-                  onClick={handleExportPdf}
-                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/25
-                             text-white font-bold text-xs transition-all duration-300 hover:scale-105 active:scale-98 shadow-md"
+                  onClick={() =>
+                    exportChat(activeChat, format).catch((e) =>
+                      pushToast({ title: "Export failed", msg: e.message }),
+                    )
+                  }
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Export PDF
+                  Export chat
+                </button>
+                <button
+                  className="iconbutton"
+                  aria-label="Clear conversation"
+                  onClick={() => {
+                    if (confirm("Clear this conversation?")) {
+                      stop();
+                      clearAllChats();
+                      setSourceIndex(null);
+                    }
+                  }}
+                >
+                  <Trash2 size={16} />
+                </button>
+              </>
+            )}
+          </div>
+          <div
+            className="transcript"
+            ref={transcript}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              following.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+            }}
+          >
+            {!turns.length && (
+              <div className="chat-empty">
+                <span className="tile mint">
+                  <MessageCircle />
+                </span>
+                <h2>What are you studying?</h2>
+                <p>
+                  Choose your PDFs and ask about a concept, a comparison or a
+                  page in your notes.
+                </p>
+                {["Explain a key concept", "Compare two concepts"].map((t) => (
+                  <button
+                    key={t}
+                    onClick={() => setInput(t + " from my notes.")}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            )}
+            {turns.map((m, i) => (
+              <article key={i} className={"turn " + m.role}>
+                <strong>{m.role === "user" ? "You" : "Medibot"}</strong>
+                {m.role === "user" ? (
+                  <p>{m.content}</p>
+                ) : (
+                  <>
+                    <RichText
+                      text={(m.content || "Preparing an answer…").replace(
+                        /<think>[\s\S]*?(<\/think>|$)/g,
+                        "",
+                      )}
+                    />
+                    <small>
+                      {m.provider} · {m.model}
+                    </small>
+                    <div className="row">
+                      {!!m.sources?.length && (
+                        <button
+                          onClick={() => {
+                            setSourceIndex(i);
+                            panelRef.current.open = true;
+                            panelRef.current.scrollIntoView({
+                              block: "nearest",
+                            });
+                          }}
+                        >
+                          View {m.sources.length} sources
+                        </button>
+                      )}
+                      {m.status !== "streaming" && (
+                        <button
+                          aria-label="Copy response"
+                          onClick={() =>
+                            navigator.clipboard.writeText(m.content).catch(() =>
+                              pushToast({
+                                title: "Copy unavailable",
+                                msg: "Select the response to copy it.",
+                              }),
+                            )
+                          }
+                        >
+                          <Copy size={15} />
+                        </button>
+                      )}
+                      {i === turns.length - 1 && !isLoading && (
+                        <button onClick={() => send(true)}>
+                          <RotateCcw size={14} /> Regenerate
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </article>
+            ))}
+            <div ref={bottom} />
+          </div>
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              send();
+            }}
+          >
+            <textarea
+              aria-label="Study question"
+              placeholder="Type your medical question..."
+              value={input}
+              maxLength={4000}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+            />
+            <div className="row spread">
+              <small>
+                {ids?.length ?? docs.length} PDFs ·{" "}
+                {model?.model_id || "No configured model"}
+              </small>
+              {isLoading ? (
+                <button type="button" onClick={stop}>
+                  <Square size={15} /> Cancel
+                </button>
+              ) : (
+                <button
+                  className="primary"
+                  disabled={!input.trim() || !canSend}
+                >
+                  <Send size={15} /> Send
                 </button>
               )}
             </div>
-
-            {/* RAG Mode Switcher */}
-            <div className="flex justify-center gap-4 p-3 bg-gray-50 dark:bg-slate-900/50 border-b border-gray-200 dark:border-cyan-500/20">
-
-              {/* ── Basic RAG ── */}
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => handleModeChange("basic")}
-                  className={`flex items-center gap-2 px-5 py-2.5 rounded-xl border-2 text-sm font-bold transition-all duration-300 hover:scale-[1.03] active:scale-98 ${
-                    currentMode === "basic"
-                      ? "bg-gradient-to-r from-blue-500 via-cyan-500 to-blue-600 text-white border-transparent shadow-lg shadow-cyan-500/20 scale-105"
-                      : "bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700/60 hover:border-cyan-500/60"
-                  }`}
-                >
-                  <Database className="w-4 h-4" />
-                  Basic RAG
-                </button>
-
-                {/* Info icon + tooltip for Basic RAG */}
-                <div className="relative group">
-                  <button
-                    type="button"
-                    className="p-1 rounded-full text-blue-400 hover:text-blue-600 dark:text-blue-400 dark:hover:text-blue-300
-                               hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-all duration-200 focus:outline-none"
-                    tabIndex={0}
-                    aria-label="Basic RAG info"
+          </form>
+          <details className="options">
+            <summary>Model and study preferences</summary>
+            <label>
+              Study model
+              <select
+                value={model ? modelKey(model) : ""}
+                onChange={(e) => setChosen(e.target.value)}
+                disabled={isLoading}
+              >
+                {!available.length && (
+                  <option value="">No configured model</option>
+                )}
+                {models.map((m) => (
+                  <option
+                    key={modelKey(m)}
+                    value={modelKey(m)}
+                    disabled={m.availability !== "configured"}
                   >
-                    <Info className="w-4 h-4" />
-                  </button>
-                  {/* Tooltip */}
-                  <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50
-                                  opacity-0 group-hover:opacity-100 translate-y-1 group-hover:translate-y-0
-                                  transition-all duration-200 w-64">
-                    <div className="bg-slate-900 dark:bg-slate-800 text-white text-xs rounded-xl shadow-2xl
-                                    border border-blue-500/30 p-3.5 text-left">
-                      <div className="flex items-center gap-1.5 mb-2">
-                        <Database className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                        <span className="font-bold text-cyan-300">Basic RAG</span>
-                      </div>
-                      <ul className="space-y-1.5 text-gray-300 leading-snug">
-                        <li className="flex items-start gap-1.5"><span className="text-cyan-400 mt-0.5">▸</span>Direct similarity search over the vector store</li>
-                        <li className="flex items-start gap-1.5"><span className="text-cyan-400 mt-0.5">▸</span>Retrieves the top-k most relevant document chunks</li>
-                        <li className="flex items-start gap-1.5"><span className="text-cyan-400 mt-0.5">▸</span>Fast &amp; lightweight — best for straightforward factual queries</li>
-                        <li className="flex items-start gap-1.5"><span className="text-cyan-400 mt-0.5">▸</span>Lower inference cost and latency</li>
-                      </ul>
-                    </div>
-                    {/* Arrow */}
-                    <div className="w-3 h-3 bg-slate-900 dark:bg-slate-800 border-b border-r border-blue-500/30
-                                    rotate-45 mx-auto -mt-1.5"></div>
-                  </div>
-                </div>
-              </div>
-
-              {/* ── Optimized RAG ── */}
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => handleModeChange("optimized")}
-                  className={`flex items-center gap-2 px-5 py-2.5 rounded-xl border-2 text-sm font-bold transition-all duration-300 hover:scale-[1.03] active:scale-98 ${
-                    currentMode === "optimized"
-                      ? "bg-gradient-to-r from-purple-500 via-pink-500 to-purple-600 text-white border-transparent shadow-lg shadow-purple-500/20 scale-105"
-                      : "bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700/60 hover:border-purple-500/60"
-                  }`}
-                >
-                  <Sparkles className="w-4 h-4" />
-                  Optimized RAG
-                </button>
-
-                {/* Info icon + tooltip for Optimized RAG */}
-                <div className="relative group">
-                  <button
-                    type="button"
-                    className="p-1 rounded-full text-purple-400 hover:text-purple-600 dark:text-purple-400 dark:hover:text-purple-300
-                               hover:bg-purple-50 dark:hover:bg-purple-900/30 transition-all duration-200 focus:outline-none"
-                    tabIndex={0}
-                    aria-label="Optimized RAG info"
-                  >
-                    <Info className="w-4 h-4" />
-                  </button>
-                  {/* Tooltip */}
-                  <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50
-                                  opacity-0 group-hover:opacity-100 translate-y-1 group-hover:translate-y-0
-                                  transition-all duration-200 w-72">
-                    <div className="bg-slate-900 dark:bg-slate-800 text-white text-xs rounded-xl shadow-2xl
-                                    border border-purple-500/30 p-3.5 text-left">
-                      <div className="flex items-center gap-1.5 mb-2">
-                        <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                        <span className="font-bold text-purple-300">Optimized RAG</span>
-                      </div>
-                      <ul className="space-y-1.5 text-gray-300 leading-snug">
-                        <li className="flex items-start gap-1.5"><span className="text-purple-400 mt-0.5">▸</span>Multi-stage retrieval with re-ranking and query expansion</li>
-                        <li className="flex items-start gap-1.5"><span className="text-purple-400 mt-0.5">▸</span>Filters low-relevance chunks before sending to the LLM</li>
-                        <li className="flex items-start gap-1.5"><span className="text-purple-400 mt-0.5">▸</span>Higher answer accuracy on complex medical questions</li>
-                        <li className="flex items-start gap-1.5"><span className="text-purple-400 mt-0.5">▸</span>Slightly higher inference cost — best for critical queries</li>
-                      </ul>
-                    </div>
-                    {/* Arrow */}
-                    <div className="w-3 h-3 bg-slate-900 dark:bg-slate-800 border-b border-r border-purple-500/30
-                                    rotate-45 mx-auto -mt-1.5"></div>
-                  </div>
-                </div>
-              </div>
-
-            </div>
-
-            {/* Chat Messages */}
-            <div
-              ref={chatRef}
-              className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-5 
-                         bg-gradient-to-b from-gray-50/60 to-white dark:from-slate-950/60 dark:to-slate-900"
-            >
-              {messages.length === 0 && <EmptyState />}
-
-              {messages.map((m) => {
-                const uniquePagesList = [];
-                if (m.role === "bot" || m.role === "assistant") {
-                  if (Array.isArray(m.sources)) {
-                    const seenKeys = new Set();
-                    m.sources.forEach((src) => {
-                      const key = `${src.docId}:${src.page}`;
-                      if (src.page && src.docId && !seenKeys.has(key)) {
-                        seenKeys.add(key);
-                        uniquePagesList.push(src);
-                      }
-                    });
-                    uniquePagesList.sort((a, b) => a.page - b.page);
-                  }
-                }
-
-                const isBot = m.role === "bot" || m.role === "assistant";
-
-                return (
-                  <div key={m.messageId} className="flex flex-col">
-                    <div
-                      className={`max-w-[85%] md:max-w-[75%] rounded-2xl px-4 py-3 shadow-sm 
-                        ${
-                          !isBot
-                            ? "ml-auto bg-gradient-to-r from-cyan-500 to-blue-600 text-white"
-                            : "mr-auto bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-gray-100"
-                        } ${m.streaming ? "streaming-placeholder" : ""}`}
-                    >
-                      <p className="whitespace-pre-line text-[15px] leading-relaxed">
-                        {isBot ? (
-                          (() => {
-                            const display = renderFormattedMessage(m.content);
-                            if (display) return display;
-                            if (m.streaming) return (
-                              <span className="flex items-center gap-1.5 text-gray-400 dark:text-gray-500 italic text-sm">
-                                <span className="inline-flex gap-0.5">
-                                  <span className="w-1.5 h-1.5 bg-cyan-400 rounded-full animate-bounce" style={{ animationDelay: "0ms" }} />
-                                  <span className="w-1.5 h-1.5 bg-cyan-400 rounded-full animate-bounce" style={{ animationDelay: "150ms" }} />
-                                  <span className="w-1.5 h-1.5 bg-cyan-400 rounded-full animate-bounce" style={{ animationDelay: "300ms" }} />
-                                </span>
-                                MediBot is thinking…
-                              </span>
-                            );
-                            return "I couldn't generate an answer right now. Please try again.";
-                          })()
-                        ) : m.content}
-                      </p>
-
-                      {isBot && !m.streaming && uniquePagesList.length > 0 && (
-                        <div className="mt-2 pt-2 border-t border-gray-300/40 dark:border-slate-700/50 text-xs flex flex-wrap items-center text-gray-400 dark:text-gray-500">
-                          {uniquePagesList.map((src, idx) => (
-                            <span key={src.id || idx} className="inline-flex items-center">
-                              <button
-                                onClick={() => openSourcePdf(src)}
-                                className="text-blue-600 dark:text-cyan-400 hover:underline font-medium focus:outline-none"
-                                disabled={pdfLoading[sourceCacheKey(src)]}
-                              >
-                                {pdfLoading[sourceCacheKey(src)] ? `Loading Page ${src.page}...` : `Page ${src.page}`}
-                              </button>
-                              {idx < uniquePagesList.length - 1 && <span className="mr-1.5">,</span>}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Chat Input */}
-            <div className="border-t border-gray-200 dark:border-cyan-500/20 bg-white/70 dark:bg-slate-900/70">
-              <ChatInput
-                input={input}
-                setInput={setInput}
-                loading={isLoading}
-                onSubmit={sendMessage}
-                onCancel={handleCancel}
-              />
-            </div>
-          </div>
-
-          {/* Scroll Button */}
-          {showScrollButton && (
-            <button
-              onClick={() => {
-                scrollLockRef.current = false;
-                scrollToBottom(true);
-              }}
-              className="absolute bottom-24 right-6 p-3 rounded-full bg-gradient-to-r 
-                         from-cyan-500 to-blue-600 text-white shadow-lg hover:scale-110 
-                         transition-all duration-300 border border-white/30 dark:border-slate-700/40"
-              title="Scroll to latest message"
-            >
-              <ArrowDown className="w-5 h-5" />
-            </button>
-          )}
+                    {m.provider} · {m.display_name} · {m.availability}
+                    {m.pricing_status && m.pricing_status !== "unknown"
+                      ? " · " + m.pricing_status
+                      : ""}
+                    {m.context_length
+                      ? " · " + m.context_length + " tokens"
+                      : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Fallback model
+              <select
+                value={fallback ? backup : ""}
+                onChange={(e) => setBackup(e.target.value)}
+              >
+                <option value="">Off</option>
+                {available
+                  .filter((m) => m !== model)
+                  .map((m) => (
+                    <option key={modelKey(m)} value={modelKey(m)}>
+                      {modelKey(m)}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label>
+              Retrieval
+              <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                <option value="basic">Basic</option>
+                <option value="optimized">Optimized</option>
+              </select>
+            </label>
+            <label>
+              Study approach
+              <select value={style} onChange={(e) => setStyle(e.target.value)}>
+                <option value="">Standard</option>
+                {[
+                  "Simple explanation",
+                  "Detailed explanation",
+                  "Exam revision",
+                  "Clinical scenario",
+                  "Compare concepts",
+                  "Lecture summary",
+                  "Revision notes",
+                  "Terminology",
+                ].map((s) => (
+                  <option key={s}>{s}</option>
+                ))}
+              </select>
+            </label>
+          </details>
+          {modelError && <p role="alert">{modelError}</p>}
         </div>
+        <Evidence panelRef={panelRef} sources={evidence} token={token} />
       </div>
-
-      <style>{`
-        .streaming-placeholder {
-          animation: pulse-ellipsis 1.5s infinite steps(4, end);
-        }
-        @keyframes pulse-ellipsis {
-          0% { opacity: 1; }
-          50% { opacity: 0.6; }
-          100% { opacity: 1; }
-        }
-      `}</style>
-    </div>
+    </>
   );
 }

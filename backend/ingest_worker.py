@@ -1,60 +1,121 @@
 import logging
+import os
+import socket
 import time
 
 from . import job_store
-from .ingest import create_vector_store
 from .queueing import INGEST_QUEUE_NAME, REDIS_URL, redis_connection
 
 
 def run_ingest_job(job_id: str, pdf_paths: list[str]) -> bool:
-    started = time.time()
+    with job_store.lease(job_id):
+        current = job_store.get_job(job_id) or {}
+        if current.get("status") in {"processing","committing"}:
+            # Only an interrupted attempt can leave this state after releasing its lease.
+            from . import library
+            docs = [d for d in library.list_docs(current["owner_user_id"]) if d["job_id"] == job_id]
+            if docs and all(d["status"]=="completed" for d in docs):
+                job_store.put_job(job_id,dict(status="completed",stage="completed",progress=100,
+                    detail="Recovered committed index"),expected={"committing","processing"})
+                return True
+            if docs and all(d["status"] in {"queued","processing","committing"} for d in docs):
+                job_store.put_job(job_id,dict(status="queued",stage="queued",progress=0,
+                    detail="Retrying interrupted ingestion"),expected={"processing","committing"})
+        return _execute(job_id, pdf_paths)
 
-    def progress(progress_value: int, detail: str):
-        job_store.put_job(job_id, {"progress": progress_value, "detail": detail, "status": "processing"})
 
-    job = job_store.get_job(job_id) or {}
-    if job.get("status") == "canceled":
-        job_store.put_job(job_id, {"status": "canceled", "detail": "Ingestion canceled"})
+def _execute(job_id, pdf_paths):
+    from .ingest import create_vector_store
+    from . import library
+
+    job = job_store.put_job(
+        job_id,
+        {"status": "processing", "started_at": int(time.time()), "worker":socket.gethostname()},
+        expected={"queued"},
+    )
+    if not job:
         return False
+    library.update_status(job_id, "processing")
+    started = time.monotonic()
+
+    class Cancellation:
+        def is_set(self):
+            current = job_store.get_job(job_id)
+            return not current or current["status"] == "canceled"
+
+        def begin_commit(self):
+            return (
+                job_store.put_job(
+                    job_id, {"status": "committing"}, expected={"processing"}
+                )
+                is not None
+            )
+
+    def progress(percent, detail):
+        import re
+
+        updates = {"progress": percent, "detail": detail}
+        for stage, pattern, a, b in [
+            ("extracting", r"(\d+) / (\d+) pages", "processed_pages", "total_pages"),
+            ("embedding", r"(\d+) / (\d+) chunks", "embedded_chunks", "total_chunks"),
+        ]:
+            match = re.search(pattern, detail)
+            if match:
+                updates.update(stage=stage)
+                updates[a], updates[b] = map(int, match.groups())
+        if percent >= 90:
+            updates["stage"] = "saving"
+        job_store.put_job(job_id, updates, expected={"processing"})
+
+    def counts(stage, percent, detail, counters):
+        job_store.put_job(job_id, dict(counters, stage=stage, progress=percent, detail=detail), expected={"processing"})
+    progress.counts = counts
 
     try:
-        job_store.put_job(job_id, {"status": "processing", "detail": "Worker indexing documents"})
-        res = create_vector_store(pdf_paths, progress_cb=progress)
-        stats = {}
-        if isinstance(res, dict):
-            ok = res.get("success", False)
-            stats = {
-                "failed_batches": res.get("failed_batches", []),
-                "processed_pages": res.get("processed_pages", 0),
-                "total_pages": res.get("total_pages", 0),
-                "processed_chunks": res.get("processed_chunks", 0),
-                "embedded_chunks": res.get("embedded_chunks", 0),
-            }
-        else:
-            ok = res
-
+        result = create_vector_store(
+            pdf_paths,
+            progress_cb=progress,
+            cancel_event=Cancellation(),
+            owner=job["owner_user_id"],
+            job_id=job_id,
+            documents=dict(zip(pdf_paths, job["filenames"])),
+        )
+        status = (
+            "completed" if result else "canceled" if result.get("canceled") else "error"
+        )
+        detail = (
+            "Ready to chat"
+            if result
+            else "; ".join(result.get("failed_batches", [])) or status
+        )
+        changes = {
+            **result,
+            "status": status,
+            "stage": status,
+            "progress": 100 if result else (job_store.get_job(job_id) or {}).get("progress", 0),
+            "detail": detail,
+            "duration": round(time.monotonic() - started, 2),
+            "completed_at": int(time.time()),
+        }
+        changes["worker_seconds"] = round(time.monotonic()-started,3)
+        if os.name=="posix":
+            import resource
+            changes["peak_worker_mib"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,1)
+        if status != "completed":
+            if (job_store.get_job(job_id) or {}).get("status") == "canceled":
+                status = "canceled"
+            library.update_status(job_id, status)
+        job_store.put_job(job_id, changes, expected={"processing", "committing"})
+        return bool(result)
+    except Exception:
+        logging.exception("Worker ingestion failed")
+        library.update_status(job_id, "error")
         job_store.put_job(
             job_id,
-            {
-                "status": "completed" if ok else "error",
-                "progress": 100 if ok else 0,
-                "detail": "Ready to chat" if ok else "Ingestion failed",
-                "duration": round(time.time() - started, 2),
-                **stats
-            },
+            {"status": "error", "detail": "Worker ingestion failed"},
+            expected={"processing", "committing"},
         )
-        return ok
-    except Exception as exc:
-        logging.exception("[WORKER] Ingest job failed")
-        job_store.put_job(
-            job_id,
-            {
-                "status": "error",
-                "detail": str(exc),
-                "duration": round(time.time() - started, 2),
-            },
-        )
-        return False
+        raise
 
 
 def main():
@@ -63,8 +124,23 @@ def main():
     from rq import Worker
 
     redis = redis_connection()
-    worker = Worker([INGEST_QUEUE_NAME], connection=redis)
-    worker.work(with_scheduler=True)
+    # Acquire a host-shared admission slot before dequeueing or importing the models.
+    import fcntl
+    from pathlib import Path
+    slots = Path(job_store.JOB_DIR) / "worker-slots"
+    slots.mkdir(parents=True,exist_ok=True)
+    limit = max(1,int(os.getenv("INGEST_MAX_ACTIVE_JOBS",1)))
+    while True:
+        for index in range(limit):
+            with (slots/str(index)).open("a+b") as lock:
+                try:
+                    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                worker = Worker([INGEST_QUEUE_NAME],connection=redis,name=os.getenv("INGEST_WORKER_NAME","medibot-"+socket.gethostname()))
+                worker.work()
+                return
+        time.sleep(1)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,10 @@
+fastapi==0.116.2
+uvicorn==0.35.0
+python-dotenv==1.1.1
+pydantic==2.11.9
+httpx==0.28.1
+psycopg[binary]==3.2.9
+python-multipart==0.0.20
+prometheus-client==0.22.1
+redis==5.2.1
+rq==2.1.0

@@ -1,74 +1,15 @@
 # Troubleshooting
 
-<details>
-<summary><strong>❌ Render deployment fails because of large local files</strong></summary>
-
-Ensure generated runtime directories are not committed:
-
-```text
-backend/data/
-vectorstore/
-```
-
-Also ensure `.env` files are excluded from the Docker build context.
-
-</details>
-
-<details>
-<summary><strong>❌ /app/health returns Not Found</strong></summary>
-
-Use:
-
-```text
-/api/health
-```
-
-instead.
-
-</details>
-
-<details>
-<summary><strong>❌ RAG not ready</strong></summary>
-
-Check that:
-
-1. At least one PDF has been uploaded.
-2. Ingestion has completed.
-3. The vectorstore exists.
-4. `DB_FAISS_BASE` points to the correct location.
-
-</details>
-
-<details>
-<summary><strong>❌ Frontend loads but is blank</strong></summary>
-
-Check that static assets are being served from:
-
-```text
-/assets/
-```
-
-Then perform a hard refresh.
-
-</details>
-
-<details>
-<summary><strong>❌ Railway runs out of memory during ingestion</strong></summary>
-
-Reduce:
-
-```env
-EMBED_BATCH_SIZE=4
-```
-
-and:
-
-```env
-RAG_MAX_PDF_PAGES=80
-```
-
-Start with smaller PDFs on memory-constrained instances.
-
-</details>
-
----
+| Symptom | Check |
+| --- | --- |
+| Docker command cannot connect | Start Docker Desktop in Linux-container mode on Windows, or check the Docker Engine service on Ubuntu. Open a new shell after installing the CLI. |
+| Compose rejects configuration | Set POSTGRES_PASSWORD and AUTH_SECRET in the root .env and run docker compose config --quiet. |
+| Ingestion returns 503 | Inspect docker compose ps and logs for Redis and the worker. Read /api/ready. Compose requires a registered worker. |
+| No models in the selector | Set backend provider keys and allowed model IDs, recreate the API, and inspect /api/models while signed in. A listed model may require provider account access. |
+| First upload stalls at embedding | Check outbound model download connectivity, space and model-cache volume permissions. Retry after the failed job reaches a terminal state. |
+| Native text missing | Check the affected page, the Poppler binaries, RapidOCR initialization, and worker memory. An encrypted file must be unlocked before upload. |
+| Preflight reports insufficient storage | Review original and index quotas, outstanding reservations, required temporary staging and physical headroom. Select specific indexes for removal and confirm, or reduce the upload size. |
+| PDF still exists after expiry | Download or re-index it from My library. The expiry applies to derived index data. |
+| Unmapped old vectorstore | Run the audit. Preserve the old files and establish ownership independently before re-uploading under the correct account. |
+| User chats disappear after refresh | Chat is memory-only. Export before refreshing. Browser PDF export uses the system print dialog. |
+| Deletion fails | Inspect storage availability for a staged replacement and run audit. Keep the current generation intact. Repeat the same authorized deletion after resolving the error. |
