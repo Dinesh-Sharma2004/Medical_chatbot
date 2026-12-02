@@ -15,7 +15,6 @@ import {
   Settings,
   LogIn,
   ChevronRight,
-  BookOpen,
   FileText,
   ArrowRight,
 } from "lucide-react";
@@ -217,7 +216,6 @@ export default function App() {
     scrollSurface.current?.scrollTo(0, 0);
     window.scrollTo(0, 0);
   }, [pathname]);
-  const current = nav.find(([p]) => p === pathname)?.[1] || "Dashboard";
   const links = nav.map(([path, title, Icon]) => (
     <a
       href={path}
@@ -234,26 +232,12 @@ export default function App() {
   ));
   return (
     <div className="shell">
-      <aside className="rail">
-        <Link to="/" aria-label="Medibot dashboard">
-          <Brand />
-        </Link>
-        <div className="rail-label">WORKSPACE</div>
-        <nav aria-label="Workspace navigation">{links}</nav>
-        <div className="rail-foot">
-          <BookOpen size={20} />
-          <span>Medical study companion</span>
-        </div>
-      </aside>
       <div className="surface" ref={scrollSurface}>
         <header className="topbar">
-          <span className="crumb">
-            <LayoutDashboard size={16} /> Workspace <ChevronRight size={14} />{" "}
-            <b>{user ? current : "Dashboard"}</b>
-          </span>
-          <Link to="/" className="mobile-brand">
+          <Link to="/" aria-label="Medibot dashboard">
             <Brand />
           </Link>
+          <nav className="workspace-nav" aria-label="Workspace navigation">{links}</nav>
           <div className="row">
             <ThemeSwitch />
             {user ? (

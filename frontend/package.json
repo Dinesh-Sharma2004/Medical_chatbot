@@ -10,6 +10,8 @@
     "test": "playwright test"
   },
   "dependencies": {
+    "@fontsource-variable/commissioner": "^5.3.0",
+    "@fontsource-variable/space-grotesk": "^5.3.0",
     "katex": "^0.16.47",
     "lucide-react": "^0.403.0",
     "markdown-it": "^14.3.3",

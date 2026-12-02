@@ -16,7 +16,7 @@ Keep private documents, machine-local .env files, model downloads and runtime da
 
 ## Frontend workspace
 
-The dashboard, library, chat, tools and settings share a desktop sidebar and a separate mobile navigation row. The public desk includes a hand-authored three-card practice deck. Private documents, storage counters, citations and generated exercises use authenticated API responses.
+The dashboard, library, chat, tools and settings share the Warm Medical Paper palette, a desktop tab bar and a mobile navigation row. Both themes use locally bundled Commissioner body text and Space Grotesk headings. The public desk includes a hand-authored three-card practice deck. Private documents, storage counters, citations and generated exercises use authenticated API responses.
 
 `components/Desk.jsx` provides the public desk, flashcards, authentication dialog and shared storage and status displays. `components/DocumentRow.jsx` handles document actions and details. The account workspace owns one conversation in React memory across routes. The chat view renders Markdown, tables and math using Markdown-it and KaTeX. It sends the selected document IDs with the request. The former conversation sidebar, gradient utilities and duplicate upload and message components were removed.
 
