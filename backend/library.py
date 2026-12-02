@@ -37,6 +37,7 @@ def initialize(conn):
         }
     )
     for name, kind in [
+        ("skipped_pages", "TEXT"),
         ("indexed_at", "BIGINT"),
         ("index_expires_at", "BIGINT"),
         ("temp_reserved", "BIGINT NOT NULL DEFAULT 0"),
@@ -58,23 +59,26 @@ def initialize(conn):
 def list_docs(owner):
     with db._connect() as conn:
         return [
-            dict(r)
+            dict(r, skipped_pages=json.loads(r["skipped_pages"] or "[]"))
             for r in execute(
                 conn,
-                """SELECT id,filename,size_bytes,status,job_id,created_at,pages,collection_id,sha256,storage_bytes,reserved_bytes,chunks,embeddings,indexed_at,index_expires_at,temp_reserved
+                """SELECT id,filename,size_bytes,status,job_id,created_at,pages,collection_id,sha256,storage_bytes,reserved_bytes,chunks,embeddings,indexed_at,index_expires_at,temp_reserved,skipped_pages
             FROM documents WHERE user_id=? ORDER BY created_at DESC,id""",
                 (owner,),
             )
         ]
 
 
-def update_status(job_id, status):
+def update_status(job_id, status, skipped_by_doc=None):
     with db._connect() as conn:
         execute(
             conn,
             "UPDATE documents SET status=?,reserved_bytes=CASE WHEN ? IN ('error','canceled','completed') THEN 0 ELSE reserved_bytes END,temp_reserved=CASE WHEN ? IN ('error','canceled','completed') THEN 0 ELSE temp_reserved END WHERE job_id=?",
             (status, status, status, job_id),
         )
+        for doc_id, pages in (skipped_by_doc or {}).items():
+            execute(conn, "UPDATE documents SET skipped_pages=? WHERE job_id=? AND id=?",
+                    (json.dumps(pages), job_id, doc_id))
 
 
 def reserve(owner, job_id, docs, now, reservation_id=None):

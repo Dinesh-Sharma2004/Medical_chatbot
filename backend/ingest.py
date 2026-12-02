@@ -263,11 +263,7 @@ def _quality(text):
     return sufficient, usable * ratio / (1 + corrupt + int(fragmented))
 
 
-class UnextractablePages(ValueError):
-    def __init__(self, pages):
-        self.pages = pages
-        super().__init__("Native text extraction could not recover readable text from pages "
-                         + ", ".join(map(str, pages)) + ". This PDF may contain image-only pages. OCR is disabled.")
+SKIP_REASON = "No readable embedded text"
 
 
 _PDFIUM_LOCK = threading.Lock()
@@ -373,6 +369,7 @@ def process_pdf_range(
     end_page_idx: int,
     cancel_event: Optional[threading.Event] = None,
     fulltext_dir: Optional[str] = None,
+    page_outcomes=None,
 ) -> List[Document]:
     filename = os.path.basename(pdf_path)
     logging.info("[INGEST] Processing PDF range: %s (pages %d-%d)", filename, start_page_idx + 1, end_page_idx)
@@ -384,13 +381,14 @@ def process_pdf_range(
             pages = reader.read(pdf_path,start_page_idx,end_page_idx)
             native = [Document(page_content=text,metadata={"page":i,"page_label":i+1,"pdfium":True,
                        "filename":filename,"source":pdf_path}) for i,text in enumerate(pages,start_page_idx) if text]
-        except (ValueError, OSError):
+        except ValueError:
             native = []
     else:
         native = pdfium_pdf_range(pdf_path, start_page_idx, end_page_idx, cancel_event)
     primary = {d.metadata["page"]: d.page_content for d in native}
     docs = []
-    failed = []
+    if page_outcomes is None:
+        page_outcomes = {"blank": [], "skipped": []}
     notify = getattr(_range_local, "notify", None)
     with ExitStack() as resources:
         secondary = None
@@ -423,6 +421,13 @@ def process_pdf_range(
                                    "-l", str(number), os.path.abspath(pdf_path), "-"]
                         text = subprocess.run(command, capture_output=True, check=True, timeout=20,
                                               encoding="utf-8").stdout
+                except (MemoryError, OSError, ImportError, subprocess.TimeoutExpired, IngestCancelled):
+                    raise
+                except subprocess.CalledProcessError as exc:
+                    if exc.returncode in (1, 2, 3):
+                        raise
+                    logging.warning("%s could not decode page %d", engine, number)
+                    continue
                 except Exception as exc:
                     logging.warning("%s failed on page %d (%s)", engine, number, type(exc).__name__)
                     continue
@@ -436,16 +441,18 @@ def process_pdf_range(
                 docs.append(Document(page_content=best, metadata={"source": pdf_path, "filename": filename,
                     "page": page, "page_label": number, "extraction_method": selected}))
                 logging.info("Page %d of %s: %s", number, filename, selected)
-            elif not blank:
-                failed.append(number)
+            elif blank:
+                page_outcomes["blank"].append(number)
+            else:
+                page_outcomes["skipped"].append(number)
+                page_outcomes["reason"] = SKIP_REASON
+                logging.warning("%s: skipped page %d: %s", page_outcomes.get("filename", filename), number, SKIP_REASON)
                 if notify:
                     notify("unextractable", f"No readable embedded text on page {number}")
-        if failed:
-            raise UnextractablePages(failed)
     _write_range_fulltext(docs, pdf_path, filename, fulltext_dir, cancel_event)
 
     if not docs:
-        logging.error("[INGEST] No usable text from %s (range %d-%d), skipping.", filename, start_page_idx + 1, end_page_idx)
+        logging.info("[INGEST] No usable text from %s (range %d-%d), skipping.", filename, start_page_idx + 1, end_page_idx)
         return []
 
     splitter = RecursiveCharacterTextSplitter(
@@ -480,9 +487,10 @@ def process_pdf(
     fulltext_dir: Optional[str] = None,
     start_page_idx: int = 0,
     end_page_idx: Optional[int] = None,
+    page_outcomes=None,
 ) -> List[Document]:
     end = end_page_idx if end_page_idx is not None else get_pdf_page_count(pdf_path)
-    return process_pdf_range(pdf_path, start_page_idx, end, cancel_event, fulltext_dir)
+    return process_pdf_range(pdf_path, start_page_idx, end, cancel_event, fulltext_dir, page_outcomes)
 
 
 def extract_pdf_task(path: str):
@@ -558,7 +566,7 @@ def manifest_documents(store):
     return docs
 
 
-def commit_owned_index(owner, base, staged, fulltext, store, new_ids=()):
+def commit_owned_index(owner, base, staged, fulltext, store, new_ids=(), page_reports=None):
     from . import auth_core as db, library
 
     entries = manifest_documents(store)
@@ -608,6 +616,12 @@ def commit_owned_index(owner, base, staged, fulltext, store, new_ids=()):
                     "UPDATE documents SET temp_reserved=0 WHERE user_id=? AND id=?",
                     (owner, doc_id),
                 )
+            for doc_id, report in (page_reports or {}).items():
+                library.execute(conn, "UPDATE documents SET skipped_pages=? WHERE user_id=? AND id=?",
+                                (json.dumps(report["skipped"]), owner, doc_id))
+                if doc_id not in new_ids:
+                    library.execute(conn, """UPDATE documents SET status='error',reserved_bytes=0,temp_reserved=0
+                                    WHERE user_id=? AND id=?""", (owner, doc_id))
             if new_ids:
                 library.enforce_limits(conn, owner)
             publish_collection(base, staged, manifest, store.index.ntotal)
@@ -753,7 +767,7 @@ def create_vector_store(
         indexed_chunks = 0
         embedded_chunks = 0
         failed_batches = []
-        counters = dict(native_pages=0, blank_pages=0, failed_pages=0)
+        counters = dict(native_pages=0, extracted_pages=0, blank_pages=0, skipped_page_count=0, failed_pages=0)
         clock_lock = threading.Lock()
         last_pct = 10
 
@@ -777,12 +791,12 @@ def create_vector_store(
             try:
                 _raise_if_cancelled(cancel_event)
                 report("extracting", f"Extracting native text from pages {start+1}–{end}", last_pct)
+                outcomes = {"blank": [], "skipped": [], "filename": documents.get(info["pdf_path"], info["filename"])}
                 chunks = process_pdf(pdf_path=info["pdf_path"],start_page_idx=start,end_page_idx=end,
-                                     cancel_event=cancel_event,fulltext_dir=staged_fulltext_dir)
+                                     cancel_event=cancel_event,fulltext_dir=staged_fulltext_dir,page_outcomes=outcomes)
                 report("text_validation", f"Validated pages {start+1}–{end}", last_pct)
-                return info, chunks, []
-            except UnextractablePages as exc:
-                return info, [], exc.pages
+                extracted = sorted({c.metadata.get("page_label") or int(c.metadata.get("page", 0)) + 1 for c in chunks})
+                return info, chunks, extracted, outcomes
             except IngestCancelled:
                 raise
             except Exception as exc:
@@ -830,34 +844,40 @@ def create_vector_store(
             idx_meta.setdefault("filename", filename)
             return seq, Document(page_content=snippet if snippet else " ", metadata=idx_meta)
 
+        reports = [{"filename": documents.get(p, os.path.basename(p)), "total_pages": pdf_page_counts[p],
+                    "extracted_pages": 0, "blank_pages": [], "skipped": []} for p in pdf_paths]
+        def result_metadata():
+            return dict(file_outcomes=reports, skipped_pages=[
+                {"filename": r["filename"], "pages": r["skipped"], "reason": r["reason"]}
+                for r in reports if r["skipped"]
+            ])
         seen_docs = set()
         def prepared_chunks():
             nonlocal processed_pages, indexed_chunks
             check = lambda: _raise_if_cancelled(cancel_event)
-            failures = {}
-            for info,chunks,failed in ordered_window(pool,_process_batch_task,all_batches,MAX_CONCURRENT_BATCHES,check):
+            for info, chunks, extracted, outcomes in ordered_window(pool, _process_batch_task, all_batches, MAX_CONCURRENT_BATCHES, check):
                 index = info["pdf_index"]
-                pages = {c.metadata.get("page_label",c.metadata.get("page",0)) for c in chunks}
-                if failed:
-                    failures.setdefault(index, []).extend(failed)
-                    counters["failed_pages"] += len(failed)
-                    continue
-                count = info["end_page_idx"]-info["start_page_idx"]
-                counters["blank_pages"] += count-len(pages)
-                counters["native_pages"] += len(pages)
+                record = reports[index]
+                record["skipped"].extend(outcomes["skipped"])
+                if outcomes["skipped"]:
+                    record["reason"] = outcomes["reason"]
+                record["blank_pages"].extend(outcomes["blank"])
+                record["extracted_pages"] += len(extracted)
+                count = info["end_page_idx"] - info["start_page_idx"]
+                counters["blank_pages"] += len(outcomes["blank"])
+                counters["skipped_page_count"] += len(outcomes["skipped"])
+                counters["native_pages"] += len(extracted)
+                counters["extracted_pages"] += len(extracted)
                 processed_pages += count
-                report("chunking",f"Extracted {processed_pages} / {total_pages} pages",10+int(60*processed_pages/total_pages))
+                report("chunking",f"Checked {processed_pages} / {total_pages} pages",10+int(60*processed_pages/total_pages))
                 for chunk in chunks:
                     seen_docs.add(index)
                     chunk.metadata.update(pdf_index=index,batch_index=info["batch_idx"])
                     _, prepared = _prepare_doc(chunk,indexed_chunks)
                     indexed_chunks += 1
                     yield prepared
-            if failures:
-                raise ValueError("; ".join(f"{documents.get(pdf_paths[i], os.path.basename(pdf_paths[i]))}: {UnextractablePages(pages)}" for i, pages in failures.items()))
-            if len(seen_docs) != len(pdf_paths):
-                missing = ", ".join(os.path.basename(path) for i,path in enumerate(pdf_paths) if i not in seen_docs)
-                raise ValueError("No usable text: "+missing)
+            if not seen_docs:
+                raise ValueError("No usable text was found in the submitted PDFs. Pages are blank or lack readable embedded text.")
 
         def embedded(n):
             nonlocal embedded_chunks
@@ -886,7 +906,7 @@ def create_vector_store(
                         if json.load(stream).get("embed_model") != EMBED_MODEL:
                             raise ValueError("Existing index uses a different embedding model")
                     prior = FAISS.load_local(previous, embeddings, allow_dangerous_deserialization=True)
-                    replacing = {os.path.splitext(os.path.basename(p))[0] for p in pdf_paths}
+                    replacing = {os.path.splitext(os.path.basename(p))[0] for i,p in enumerate(pdf_paths) if i in seen_docs}
                     duplicates = [key for key in prior.index_to_docstore_id.values()
                                   if prior.docstore.search(key).metadata.get("document_id") in replacing]
                     if duplicates:
@@ -970,8 +990,9 @@ def create_vector_store(
                             if not os.path.exists(target):
                                 os.replace(os.path.join(staged_fulltext_dir,name),target)
                                 moved.append(target)
-                        new_ids = {os.path.splitext(os.path.basename(p))[0] for p in pdf_paths}
-                        commit_owned_index(owner,base,staged_db_path,fulltext,verified,new_ids)
+                        new_ids = {os.path.splitext(os.path.basename(p))[0] for i,p in enumerate(pdf_paths) if i in seen_docs}
+                        page_reports = {os.path.splitext(os.path.basename(p))[0]: reports[i] for i,p in enumerate(pdf_paths)}
+                        commit_owned_index(owner,base,staged_db_path,fulltext,verified,new_ids,page_reports)
                     except Exception:
                         for target in moved:
                             os.remove(target)
@@ -1025,7 +1046,7 @@ def create_vector_store(
             INGEST_LAST_SUCCESS.set_to_current_time()
             logging.info("[INGEST] Ingestion finished successfully.")
             return IngestResult(
-                **counters,
+                **counters, **result_metadata(),
                 success=(len(failed_batches) == 0),
                 processed_pages=processed_pages,
                 total_pages=total_pages,
@@ -1056,6 +1077,7 @@ def create_vector_store(
             processed_chunks=indexed_chunks if 'indexed_chunks' in locals() else 0,
             embedded_chunks=embedded_chunks if 'embedded_chunks' in locals() else 0,
             **(counters if "counters" in locals() else {}),
+            **(result_metadata() if "reports" in locals() else {}),
             failed_batches=(failed_batches if 'failed_batches' in locals() else []) + [str(e)]
         )
     finally:

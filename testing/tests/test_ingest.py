@@ -176,6 +176,31 @@ class IngestBatchingTests(unittest.TestCase):
         self.assertEqual([store.docstore.search(store.index_to_docstore_id[i]).metadata["page_number"]
                           for i in range(store.index.ntotal)],list(range(1,33)))
 
+    def test_all_blank_pdf_reports_no_usable_text(self):
+        from pypdf import PdfWriter
+        writer = PdfWriter()
+        writer.add_blank_page(200, 200)
+        writer.write(self.pdf)
+        result = ingest.create_vector_store([self.pdf])
+        self.assertFalse(result)
+        self.assertEqual((result["processed_pages"], result["blank_pages"], result["skipped_page_count"]), (1, 1, 0))
+        self.assertIn("No usable text", str(result["failed_batches"]))
+
+    def test_empty_middle_batch_does_not_end_embedding_stream(self):
+        import io
+        from pypdf import PdfReader, PdfWriter
+        from testing.compose_smoke import scan_pdf, text_pdf
+        writer = PdfWriter()
+        for blob in (text_pdf(), scan_pdf(), text_pdf()):
+            writer.add_page(PdfReader(io.BytesIO(blob)).pages[0])
+        writer.write(self.pdf)
+        with patch.object(ingest, "PAGE_BATCH_SIZE", 1):
+            result = ingest.create_vector_store([self.pdf])
+        self.assertTrue(result, result)
+        self.assertEqual(result["skipped_pages"][0]["pages"], [2])
+        self.assertEqual(result["extracted_pages"], 2)
+        self.assertEqual(result["embedded_chunks"], 2)
+
     def test_multiple_pdfs_global_concurrency(self):
         pdf_a = os.path.join(self.tmp, "pdf_a.pdf")
         pdf_b = os.path.join(self.tmp, "pdf_b.pdf")

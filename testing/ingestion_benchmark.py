@@ -52,8 +52,10 @@ def main():
             stop.set()
             monitor.join()
             cpu_percent=100*(usage()-group_cpu)/duration
-            if name in {"mixed", "scan"}:
-                assert not result and "image-only" in str(result["failed_batches"])
+            if name == "mixed":
+                assert result and result["skipped_pages"][0]["pages"] == [2]
+            if name == "scan":
+                assert not result and "No usable text" in str(result["failed_batches"])
                 continue
             if not result:
                 raise RuntimeError(result)

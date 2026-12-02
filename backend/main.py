@@ -377,6 +377,7 @@ def document_info(doc_id: str, user=Depends(require_user)):
     doc = owned_document(doc_id, user)
     return {
         **{k: v for k, v in doc.items() if k not in {"path", "user_id"}},
+        "skipped_pages": json.loads(doc.get("skipped_pages") or "[]"),
         "index_status": effective_status(doc),
         "index_size_bytes": doc["storage_bytes"] - doc["size_bytes"],
         "pdf_storage_status": "stored",

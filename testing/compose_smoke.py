@@ -106,7 +106,7 @@ def main():
             doc_ids += job["document_ids"]
             state = wait_job(name, job, "error" if name == "scan.pdf" else "completed")
             if name == "scan.pdf":
-                assert "pages 1" in state["detail"]
+                assert state["skipped_pages"][0]["pages"] == [1]
                 assert client.get("/api/documents/" + doc_ids[-1] + "/pdf").content == blob
         docs = api("GET", "/documents")["documents"]
         assert any(d["chunks"] > 0 and d["embeddings"] == d["chunks"] for d in docs)
