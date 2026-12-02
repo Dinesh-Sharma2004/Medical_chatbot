@@ -6,8 +6,11 @@ import hashlib
 import uuid
 import json
 import logging
+import math
 from itertools import islice
 from .batch_pipeline import NativeReaders, ordered_window
+from collections import deque
+from contextlib import ExitStack, contextmanager
 import tempfile
 import threading
 import re
@@ -262,12 +265,41 @@ class NoRecognizedText(ValueError):
     pass
 
 
+# A full-size scan may use the whole pixel budget. Small pages can share it.
+_ocr_capacity = threading.Condition()
+_active_pixels = 0
+
+
+@contextmanager
+def _ocr_raster_slot(pixels, cancel_event):
+    global _active_pixels
+    limit = max(1, int(os.getenv("OCR_PARALLEL_PIXEL_BUDGET", 4000000)))
+    charge = min(limit, max(1, math.ceil(pixels)))
+    with _ocr_capacity:
+        while _active_pixels + charge > limit:
+            _raise_if_cancelled(cancel_event)
+            _ocr_capacity.wait(timeout=0.25)
+        _raise_if_cancelled(cancel_event)
+        _active_pixels += charge
+    try:
+        yield
+    finally:
+        with _ocr_capacity:
+            _active_pixels -= charge
+            _ocr_capacity.notify_all()
+
+
+def _page_area(page):
+    return abs(float(page.mediabox.width) * float(page.mediabox.height)) * float(page.user_unit)**2
+
+
 def ocr_pdf(
     pdf_path: str,
     first_page: int = 1,
     last_page: Optional[int] = None,
     progress_cb: Optional[Callable[[int, str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    *, page_area=None,
 ) -> List[Document]:
     if not OCR_AVAILABLE or not RAPIDOCR_AVAILABLE:
         raise RuntimeError(f"OCR unavailable on page {first_page}")
@@ -276,53 +308,56 @@ def ocr_pdf(
         _raise_if_cancelled(cancel_event)
         dpi = max(1,int(os.getenv("OCR_DPI",200)))
         # Reject an oversized raster before Poppler allocates it; preserve requested DPI.
-        from pypdf import PdfReader
-        with open(pdf_path,"rb") as stream:
-            page = PdfReader(stream).pages[number-1]
-            scale = float(page.user_unit) * dpi / 72
-            if abs(float(page.mediabox.width)*float(page.mediabox.height))*scale**2 > int(os.getenv("OCR_MAX_PIXELS",25000000)):
-                raise ValueError(f"Page {number} exceeds the OCR raster memory limit")
-        images = convert_from_path(pdf_path, first_page=number, last_page=number,dpi=dpi,thread_count=1)
-        try:
-            if len(images) != 1:
-                raise RuntimeError(f"Could not rasterize page {number}")
-            pixels = np.asarray(images[0])
-            if pixels.min() >= 250:
-                continue
-            if not hasattr(_ocr_local, "engine"):
-                import cv2
-                cv2.setNumThreads(1)
-                # RapidOCR 1.2.3 constructs SessionOptions internally. Limit only its
-                # local factory during construction; FastEmbed uses its own ONNX binding.
-                from rapidocr_onnxruntime import utils as ocr_utils
-                from onnxruntime import SessionOptions
-                def session_options():
-                    options = SessionOptions()
-                    options.intra_op_num_threads = max(1,int(os.getenv("OCR_INTRA_OP_THREADS",1)))
-                    options.inter_op_num_threads = max(1,int(os.getenv("OCR_INTER_OP_THREADS",1)))
-                    return options
-                with _OCR_LOCK:
-                    previous = ocr_utils.SessionOptions
-                    try:
-                        ocr_utils.SessionOptions = session_options
-                        _ocr_local.engine = RapidOCR()
-                    finally:
-                        ocr_utils.SessionOptions = previous
-            lines, _ = _ocr_local.engine(pixels)
-            text = "\n".join(str(line[1]) for line in lines or [] if line[1]).strip()
-            if text:
-                result.append(Document(page_content=text,metadata={"source":pdf_path,"filename":os.path.basename(pdf_path),
-                    "page":number-1,"page_label":number,"ocr":True}))
-            else:
-                raise NoRecognizedText(f"No readable text on nonblank page {number}")
-        finally:
-            for image in images:
-                image.close()
+        area = page_area
+        if area is None:
+            from pypdf import PdfReader
+            with open(pdf_path, "rb") as stream:
+                area = _page_area(PdfReader(stream).pages[number-1])
+        if area * (dpi / 72)**2 > int(os.getenv("OCR_MAX_PIXELS",25000000)):
+            raise ValueError(f"Page {number} exceeds the OCR raster memory limit")
+        with _ocr_raster_slot(area * (dpi / 72)**2, cancel_event):
+            images = convert_from_path(pdf_path, first_page=number, last_page=number,dpi=dpi,thread_count=1)
+            try:
+                if len(images) != 1:
+                    raise RuntimeError(f"Could not rasterize page {number}")
+                pixels = np.asarray(images[0])
+                if pixels.min() >= 250:
+                    continue
+                if not hasattr(_ocr_local, "engine"):
+                    import cv2
+                    cv2.setNumThreads(1)
+                    # RapidOCR 1.2.3 constructs SessionOptions internally. Limit only its
+                    # local factory during construction; FastEmbed uses its own ONNX binding.
+                    from rapidocr_onnxruntime import utils as ocr_utils
+                    from onnxruntime import SessionOptions
+                    def session_options():
+                        options = SessionOptions()
+                        options.intra_op_num_threads = max(1,int(os.getenv("OCR_INTRA_OP_THREADS",1)))
+                        options.inter_op_num_threads = max(1,int(os.getenv("OCR_INTER_OP_THREADS",1)))
+                        return options
+                    with _OCR_LOCK:
+                        previous = ocr_utils.SessionOptions
+                        try:
+                            ocr_utils.SessionOptions = session_options
+                            _ocr_local.engine = RapidOCR()
+                        finally:
+                            ocr_utils.SessionOptions = previous
+                lines, _ = _ocr_local.engine(pixels)
+                text = "\n".join(str(line[1]) for line in lines or [] if line[1]).strip()
+                if text:
+                    result.append(Document(page_content=text,metadata={"source":pdf_path,"filename":os.path.basename(pdf_path),
+                        "page":number-1,"page_label":number,"ocr":True}))
+                else:
+                    raise NoRecognizedText(f"No readable text on nonblank page {number}")
+            finally:
+                for image in images:
+                    image.close()
     return result
 
 
 _ocr_local = threading.local()
-_ocr_pool = ThreadPoolExecutor(max_workers=max(1,int(os.getenv("OCR_MAX_WORKERS",1))),
+OCR_MAX_WORKERS = max(1, int(os.getenv("OCR_MAX_WORKERS", 1)))
+_ocr_pool = ThreadPoolExecutor(max_workers=OCR_MAX_WORKERS,
                                thread_name_prefix="pdf-ocr")
 _range_local = threading.local()
 
@@ -458,40 +493,77 @@ def process_pdf_range(
     else:
         native = pdfium_pdf_range(pdf_path, start_page_idx, end_page_idx, cancel_event)
     by_page = {d.metadata["page"]: d for d in native}
-    for page in range(start_page_idx,end_page_idx):
-        _raise_if_cancelled(cancel_event)
+    pending = deque()
+    stats = getattr(_range_local, "stats", None)
+    notify = getattr(_range_local, "notify", None)
+
+    def collect():
+        page, future = pending.popleft()
         current = by_page.get(page)
-        if current and _quality(current.page_content)[0]:
-            continue
-        for candidate in pypdf_pdf_range(pdf_path,page,page+1,cancel_event):
-            if not current or _quality(candidate.page_content) > _quality(current.page_content):
-                current = by_page[page] = candidate
-        if current and _quality(current.page_content)[0]:
-            continue
-        stats = getattr(_range_local, "stats", None)
-        if stats is not None:
-            stats["ocr_requested"] += 1
-        notify = getattr(_range_local,"notify",None)
-        if notify:
-            notify(page+1)
         try:
-            candidates = _ocr_pool.submit(ocr_pdf,pdf_path,page+1,page+1,None,cancel_event).result()
+            candidates = future.result()
         except NoRecognizedText:
-            if current and any(ch.isalnum() for ch in current.page_content):
-                candidates = []
-            else:
-                if stats is not None: stats["failed_pages"] += 1
+            if not current or not any(ch.isalnum() for ch in current.page_content):
+                if stats is not None:
+                    stats["failed_pages"] += 1
                 raise
+            candidates = []
         except IngestCancelled:
             raise
         except Exception as exc:
-            if stats is not None: stats["failed_pages"] += 1
+            if stats is not None:
+                stats["failed_pages"] += 1
             raise ValueError(f"OCR failed on page {page+1}: {exc}") from exc
         if stats is not None:
             stats["ocr_completed"] += 1
         for candidate in candidates:
             if not current or _quality(candidate.page_content) > _quality(current.page_content):
                 by_page[page] = candidate
+
+    try:
+        with ExitStack() as resources:
+            fallback = None
+            for page in range(start_page_idx, end_page_idx):
+                _raise_if_cancelled(cancel_event)
+                current = by_page.get(page)
+                if current and _quality(current.page_content)[0]:
+                    continue
+                # This reader belongs to the range thread. OCR receives scalar dimensions only.
+                from pypdf import PdfReader
+                if fallback is None:
+                    fallback = PdfReader(resources.enter_context(open(pdf_path, "rb")))
+                fallback_page = fallback.pages[page]
+                area = _page_area(fallback_page)
+                try:
+                    text = fallback_page.extract_text() or ""
+                except Exception:
+                    logging.warning("Secondary extraction failed on page %d; trying OCR", page + 1)
+                    text = ""
+                if text.strip() and (not current or _quality(text) > _quality(current.page_content)):
+                    current = by_page[page] = Document(page_content=text,metadata={
+                        "source":pdf_path, "filename":filename, "page":page, "page_label":page+1,
+                    })
+                if current and _quality(current.page_content)[0]:
+                    continue
+                if len(pending) >= OCR_MAX_WORKERS:
+                    collect()
+                _raise_if_cancelled(cancel_event)
+                if stats is not None:
+                    stats["ocr_requested"] += 1
+                if notify:
+                    notify(page + 1)
+                pending.append((page,_ocr_pool.submit(ocr_pdf,pdf_path,page+1,page+1,None,
+                                                      cancel_event,page_area=area)))
+            while pending:
+                _raise_if_cancelled(cancel_event)
+                collect()
+    finally:
+        # The pool is shared across ranges. Drain only this range's running tasks.
+        for _, future in pending:
+            future.cancel()
+        if pending:
+            from concurrent.futures import wait
+            wait([future for _, future in pending])
     docs = [by_page[p] for p in sorted(by_page)]
     for d in docs:
         d.page_content = d.page_content.replace("\r\n","\n").replace("\r","\n")

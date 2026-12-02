@@ -82,3 +82,9 @@ The final headless image also passed all five workloads with Hugging Face offlin
 | multi | 1.0 | 28.01 | 127.5 | 572.4 |
 
 The same 32 backend tests passed in the final Linux image. A live Edge run verified registration, login, all five routes at six widths, upload preflight, confirmed transfer, completed indexing, and both deletion actions. The final container passed pip check and reported headless OpenCV with GUI support disabled.
+
+## Scanned-page concurrency
+
+A range shares its fallback PDF reader and submits up to `OCR_MAX_WORKERS` pages to the process-wide OCR pool. Results retain page order. `OCR_PARALLEL_PIXEL_BUDGET` (default 4,000,000) limits simultaneous raster pixels per process. A larger permitted page uses the raster budget alone at its configured DPI. Model memory is additional.
+
+On Docker Linux with two CPUs and a 1,150 MiB container limit, eight small scanned pages at 200 DPI averaged 9.31 s with one engine and 7.53 s with two across two warm runs each. Peak container usage was 783 MiB and 1,114 MiB respectively. Cold runs took 9.88 s and 11.79 s. Both modes produced identical ordered text. These measurements cover extraction only. The default remains one engine. Before setting `OCR_MAX_WORKERS=2`, benchmark representative pages and leave room for embedding and concurrent jobs. Reproduce with `python -m testing.ocr_benchmark` in separate worker containers with the testing directory mounted.

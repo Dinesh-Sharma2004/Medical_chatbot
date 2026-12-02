@@ -84,3 +84,67 @@ class ParallelPipelineTests(unittest.TestCase):
         with patch.object(ingest.rc,"CROSS_ENCODER_ENABLED",True), patch.object(ingest.rc.Resources,"_cross_encoder",None), patch.dict(sys.modules,{"sentence_transformers":None}):
             with self.assertRaisesRegex(RuntimeError,"requirements-rerank"):
                 ingest.rc.Resources.cross_encoder()
+
+    def test_ocr_pages_overlap_inside_one_range_and_keep_source_order(self):
+        with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(2) as executor:
+            path = Path(root) / "scan.pdf"
+            writer = PdfWriter()
+            for _ in range(3):
+                writer.add_blank_page(300, 200)
+            writer.write(path)
+            second_ready = threading.Event()
+            def recognize(path, first, last, *args, **kwargs):
+                if first == 1:
+                    self.assertTrue(second_ready.wait(5))
+                if first == 2:
+                    second_ready.set()
+                return [Document(page_content=f"Lecture page {first}", metadata={
+                    "page":first-1, "page_label":first, "ocr":True,
+                })]
+            with patch.object(ingest, "_ocr_pool", executor), patch.object(ingest, "OCR_MAX_WORKERS", 2), patch.object(ingest, "ocr_pdf", side_effect=recognize):
+                result = ingest.process_pdf_range(str(path), 0, 3, fulltext_dir=root)
+            self.assertEqual([(d.metadata["page_label"], d.page_content) for d in result],
+                             [(i, f"Lecture page {i}") for i in (1,2,3)])
+
+    def test_ocr_cancellation_drains_running_sibling_before_return(self):
+        with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(2) as executor:
+            path = Path(root)/"lecture.pdf"
+            writer = PdfWriter()
+            for _ in range(4):
+                writer.add_blank_page(200, 200)
+            writer.write(path)
+            cancel = threading.Event()
+            sibling_started = threading.Event()
+            sibling_finished = threading.Event()
+            def recognize(path, first, last, *args, **kwargs):
+                if first == 1:
+                    self.assertTrue(sibling_started.wait(5))
+                    cancel.set()
+                    raise ingest.IngestCancelled()
+                self.assertEqual(first, 2)
+                sibling_started.set()
+                self.assertTrue(cancel.wait(5))
+                sibling_finished.set()
+                return []
+            with patch.object(ingest, "_ocr_pool", executor), patch.object(ingest, "OCR_MAX_WORKERS", 2), patch.object(ingest, "ocr_pdf", side_effect=recognize):
+                with self.assertRaises(ingest.IngestCancelled):
+                    ingest.process_pdf_range(str(path), 0, 4, cancel_event=cancel, fulltext_dir=root)
+                self.assertTrue(sibling_finished.is_set())
+            self.assertFalse(list(Path(root).glob("*.txt")))
+
+    def test_large_scan_has_exclusive_raster_capacity(self):
+        started = threading.Event()
+        canceled = threading.Event()
+        def acquire():
+            started.set()
+            with ingest._ocr_raster_slot(2, canceled):
+                self.fail("Another allocation entered while a large raster held the budget")
+        with patch.dict(os.environ,{"OCR_PARALLEL_PIXEL_BUDGET":"10"}), ThreadPoolExecutor(1) as pool:
+            with ingest._ocr_raster_slot(30, None):
+                future = pool.submit(acquire)
+                self.assertTrue(started.wait(3))
+                canceled.set()
+                with self.assertRaises(ingest.IngestCancelled):
+                    future.result(timeout=3)
+            with ingest._ocr_raster_slot(10,None):
+                self.assertEqual(ingest._active_pixels,10)
