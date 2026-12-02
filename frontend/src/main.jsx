@@ -1,8 +1,11 @@
+import { clearLegacyHistory } from "./services/chatStorage";
 // main.jsx
 import React from "react"
 import { createRoot } from "react-dom/client"
 import { BrowserRouter } from "react-router-dom"
 import App from "./App"
+import "@fontsource-variable/commissioner/wght.css"
+import "@fontsource-variable/space-grotesk/wght.css"
 import "./styles/tailwind.css"
 import ErrorBoundary from "./components/ErrorBoundary"
 
@@ -22,3 +25,5 @@ root.render(
     </BrowserRouter>
   </React.StrictMode>
 )
+
+clearLegacyHistory();

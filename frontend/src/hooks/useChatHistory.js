@@ -1,65 +1,48 @@
-import { useState, useEffect, useCallback } from "react";
-import { chatStorage } from "../services/chatStorage";
+import { useState } from "react";
 
-export function useChatHistory(userId, initialMode = "basic") {
-  const [chats, setChats] = useState([]);
-  const [activeChatId, setActiveChatId] = useState(null);
-
-  const refreshChats = useCallback(() => {
-    setChats(chatStorage.getChats(userId));
-  }, [userId]);
-
-  // Load chat list whenever user changes
-  useEffect(() => {
-    refreshChats();
-  }, [userId, refreshChats]);
-
-  const selectChat = useCallback((chatId) => {
-    setActiveChatId(chatId);
-  }, []);
-
-  const createNewChat = useCallback((mode = initialMode) => {
-    const newId = "chat-" + Date.now() + "-" + Math.random().toString(36).substring(2, 11);
-    setActiveChatId(newId);
-    return newId;
-  }, [initialMode]);
-
-  const saveChat = useCallback((chatId, messages, mode) => {
-    if (!chatId) return;
-    chatStorage.saveChat(userId, chatId, messages, mode);
-    refreshChats();
-  }, [userId, refreshChats]);
-
-  const deleteChat = useCallback((chatId) => {
-    chatStorage.deleteChat(userId, chatId);
-    refreshChats();
-    if (activeChatId === chatId) {
-      setActiveChatId(null);
-    }
-  }, [userId, activeChatId, refreshChats]);
-
-  const renameChat = useCallback((chatId, newTitle) => {
-    chatStorage.renameChat(userId, chatId, newTitle);
-    refreshChats();
-  }, [userId, refreshChats]);
-
-  const clearAllChats = useCallback(() => {
-    chatStorage.clearAllChats(userId);
-    setChats([]);
-    setActiveChatId(null);
-  }, [userId]);
-
-  const activeChat = chats.find((c) => c.chatId === activeChatId) || null;
-
+// Mounted once per authenticated account. Reloading the app releases every message.
+export function useChatHistory() {
+  const [activeChat, setActiveChat] = useState(null);
+  function createNewChat(mode = "basic") {
+    const chatId =
+      crypto.randomUUID?.() ||
+      Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) =>
+        n.toString(16),
+      ).join("-");
+    const now = Date.now();
+    setActiveChat({
+      chatId,
+      mode,
+      title: "New chat",
+      messages: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    return chatId;
+  }
+  function saveChat(id, messages, mode, selection = {}) {
+    setActiveChat((chat) =>
+      chat?.chatId !== id
+        ? chat
+        : {
+            ...chat,
+            ...selection,
+            mode,
+            messages,
+            updatedAt: Date.now(),
+            title:
+              chat.title === "New chat"
+                ? messages
+                    .find((m) => m.role === "user")
+                    ?.content.slice(0, 48) || chat.title
+                : chat.title,
+          },
+    );
+  }
   return {
-    chats,
-    activeChatId,
     activeChat,
-    selectChat,
     createNewChat,
     saveChat,
-    deleteChat,
-    renameChat,
-    clearAllChats,
+    clearAllChats: () => setActiveChat(null),
   };
 }

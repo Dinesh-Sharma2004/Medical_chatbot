@@ -7,6 +7,8 @@ import threading
 import time
 import re
 import math
+import hashlib
+from contextvars import ContextVar
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -17,7 +19,7 @@ from dotenv import load_dotenv
 
 from langchain_core.prompts import PromptTemplate
 from langchain_core.documents import Document
-from langchain_community.embeddings import FastEmbedEmbeddings
+from langchain_core.embeddings import Embeddings
 from langchain_community.vectorstores import FAISS
 
 try:
@@ -139,6 +141,56 @@ class KeyRotator:
 # =========================================================
 # RESOURCES
 # =========================================================
+selected_documents = ContextVar("selected_documents", default=None)
+active_owner = ContextVar("active_owner", default=None)
+
+
+def collection_root(owner):
+    key = hashlib.sha256(owner.encode()).hexdigest()
+    return os.path.abspath(os.path.join(DB_FAISS_BASE, "users", key))
+
+
+def collection_index(owner):
+    root = collection_root(owner)
+    try:
+        with open(os.path.join(root, "manifest.json"), encoding="utf8") as f:
+            name = json.load(f)["path"]
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(r"index-[0-9a-f]{32}", name):
+        raise ValueError("Invalid collection manifest")
+    return os.path.join(root, name)
+
+
+@lru_cache(maxsize=4)
+def _user_store(path):
+    return FAISS.load_local(path, Resources.embeddings(), allow_dangerous_deserialization=True)
+
+
+class CachedFastEmbed(Embeddings):
+    """FAISS embedding interface using the same model for offline and first-run loads."""
+    def __init__(self):
+        from fastembed import TextEmbedding
+        options = dict(model_name=EMBED_MODEL, threads=EMBED_THREADS, cache_dir=EMBED_CACHE_DIR,
+                       providers=["CPUExecutionProvider"])
+        try:
+            self.model = TextEmbedding(**options,local_files_only=True)
+        except (ValueError, FileNotFoundError, OSError) as cache_error:
+            if os.getenv("HF_HUB_OFFLINE","").lower() in {"true","1","yes"}:
+                raise RuntimeError(f"Embedding model {EMBED_MODEL} is unavailable in the offline cache") from cache_error
+            try:
+                self.model = TextEmbedding(**options)
+            except Exception as exc:
+                raise RuntimeError(f"Could not initialize {EMBED_MODEL}; check the model cache and download access") from exc
+        self.parallel = EMBED_PARALLEL if EMBED_PARALLEL > 1 else None
+
+    def embed_documents(self, texts):
+        return [v.tolist() for v in self.model.embed(texts,batch_size=EMBED_BATCH_SIZE,parallel=self.parallel)]
+
+    def embed_query(self, text):
+        return next(self.model.query_embed(text,batch_size=EMBED_BATCH_SIZE,parallel=self.parallel)).tolist()
+
+
 class Resources:
     _emb = None
     _vs = None
@@ -155,13 +207,7 @@ class Resources:
             with cls._lock:
                 if cls._emb is None:
                     logging.info(f"[EMB] Loading embeddings: {EMBED_MODEL}")
-                    cls._emb = FastEmbedEmbeddings(
-                        model_name=EMBED_MODEL,
-                        batch_size=EMBED_BATCH_SIZE,
-                        threads=EMBED_THREADS,
-                        parallel=EMBED_PARALLEL,
-                        cache_dir=EMBED_CACHE_DIR,
-                    )
+                    cls._emb = CachedFastEmbed()
         return cls._emb
 
     @classmethod
@@ -232,6 +278,12 @@ class Resources:
 
     @classmethod
     def vectorstore(cls):
+        owner = active_owner.get()
+        if owner:
+            from .ingest import CrossProcessFileLock
+            with CrossProcessFileLock(os.path.join(collection_root(owner), ".ingest.lock")):
+                path = collection_index(owner)
+                return _user_store(path) if path else None
         signature = cls._manifest_signature()
         needs_reload = cls._vs is None or cls._vs_signature != signature
         if needs_reload:
@@ -276,10 +328,9 @@ class Resources:
 
                         logging.info("[RERANK] Loading cross encoder: %s", CROSS_ENCODER_MODEL)
                         cls._cross_encoder = CrossEncoder(CROSS_ENCODER_MODEL)
-                    except Exception:
-                        logging.exception("[RERANK] Cross encoder unavailable")
-                        cls._cross_encoder = False
-        return None if cls._cross_encoder is False else cls._cross_encoder
+                    except ImportError as exc:
+                        raise RuntimeError("CrossEncoder requires backend/requirements-rerank.txt") from exc
+        return cls._cross_encoder
 
 # =========================================================
 # FULLTEXT HELPERS
@@ -290,7 +341,7 @@ def load_fulltext_for_doc(doc: Document) -> str:
     for key in candidate_keys:
         if not key:
             continue
-        fp = os.path.join(FULLTEXT_DIR, f"{key}.txt")
+        fp = meta.get("fulltext_path") or os.path.join(FULLTEXT_DIR, f"{key}.txt")
         try:
             text = _load_fulltext_path(fp)
             if text:
@@ -471,7 +522,6 @@ def _l2_normalize(vec: List[float]) -> List[float]:
         return vec
     return [value / norm for value in vec]
 
-@lru_cache(maxsize=128)
 def _token_cross_entropy_adjustments(question: str) -> Dict[str, Any]:
     query_terms = _question_terms(question)
     if not query_terms:
@@ -752,7 +802,10 @@ def retrieve_candidates(q: str, fetch_k: int = FETCH_K, query_vec: Optional[List
         if query_vec is None:
             query_vec = Resources.embeddings().embed_query(q)
         if hasattr(vs, "similarity_search_with_score_by_vector"):
-            docs_scores = vs.similarity_search_with_score_by_vector(query_vec, fetch_k)
+            allowed = selected_documents.get()
+            kwargs = {} if allowed is None else {"filter": lambda m: m.get("document_id") in allowed,
+                                                 "fetch_k": vs.index.ntotal}
+            docs_scores = vs.similarity_search_with_score_by_vector(query_vec, fetch_k, **kwargs)
         else:
             docs_scores = vs.similarity_search_with_score(q, fetch_k)
         # FAISS returns distance scores where lower is more similar.
@@ -897,7 +950,7 @@ def source_from_doc_score(doc: Document, score: float, question: str = "", rank:
     highlight = _select_highlight(snippet or text, terms)
     page = display_page(meta.get("page"), meta)
     return {
-        "source": meta.get("source"),
+        "source": meta.get("original_filename") or meta.get("filename"),
         "page": page,
         "page_label": page,
         "raw_page": meta.get("page"),
@@ -924,7 +977,7 @@ def find_source_metadata(doc_id: str) -> Optional[Dict[str, Any]]:
     for doc in docs.values():
         meta = getattr(doc, "metadata", {}) or {}
         if doc_id in (meta.get("doc_id"), meta.get("page_key")):
-            return source_from_doc_score(doc, 0.0)
+            return dict(meta)
     return None
 
 # =========================================================
@@ -1248,7 +1301,7 @@ def status():
         info["embeddings"] = False
     try:
         path = Resources._load_manifest_path()
-        info["vectorstore"] = Resources._vs is not None or os.path.exists(path)
+        info["vectorstore"] = bool(collection_index(active_owner.get())) if active_owner.get() else os.path.exists(path)
     except Exception:
         info["vectorstore"] = False
     try:

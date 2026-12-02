@@ -1,4 +1,4 @@
-cstages:
+stages:
   - test
   - package
   - deploy
@@ -23,10 +23,11 @@ backend-test:
     paths:
       - .cache/pip
   script:
+    - apt-get update && apt-get install -y --no-install-recommends poppler-utils libgl1 libglib2.0-0 libgomp1 fonts-dejavu-core
     - python -m pip install --upgrade pip
     - pip install -r backend/requirements.txt
     - python -m compileall backend
-    - python -m unittest testing.tests.test_ingest testing.tests.test_api
+    - python -m unittest discover -s testing/tests
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push"'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'

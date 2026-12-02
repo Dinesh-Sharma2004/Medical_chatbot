@@ -69,3 +69,9 @@ testing/reports/runtime/
 testing/reports/verification/
 
 
+
+!.env.example
+!.env.production.example
+
+frontend/test-results/
+frontend/playwright-report/

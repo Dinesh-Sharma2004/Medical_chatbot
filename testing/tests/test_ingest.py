@@ -29,8 +29,8 @@ class FakeFAISSStore:
     def from_embeddings(cls, text_embeddings, embedding, metadatas=None, ids=None):
         return cls()
 
-    def add_documents(self, docs):
-        self.docs.extend(docs)
+    def add_embeddings(self, pairs, metadatas=None, ids=None):
+        self.docs.extend(pairs)
 
     def save_local(self, path):
         os.makedirs(path, exist_ok=True)
@@ -48,9 +48,13 @@ class IngestIntegrityTests(unittest.TestCase):
         os.makedirs(self.tmp, exist_ok=True)
         self.pdf = os.path.join(self.tmp, "sample.pdf")
         with open(self.pdf, "wb") as f:
-            f.write(b"%PDF-1.4 test")
+            from pypdf import PdfWriter
+            writer = PdfWriter()
+            writer.add_blank_page(100,100)
+            writer.write(f)
 
         self.patches = [
+            patch.object(ingest, "PAGE_BATCH_SIZE", 15),
             patch.object(ingest, "DB_FAISS_BASE", self.tmp),
             patch.object(ingest, "DB_FAISS_PATH", os.path.join(self.tmp, "db_faiss")),
             patch.object(ingest, "FULLTEXT_DIR", os.path.join(self.tmp, "fulltext")),
@@ -130,9 +134,13 @@ class IngestBatchingTests(unittest.TestCase):
         os.makedirs(self.tmp, exist_ok=True)
         self.pdf = os.path.join(self.tmp, "sample.pdf")
         with open(self.pdf, "wb") as f:
-            f.write(b"%PDF-1.4 test")
+            from pypdf import PdfWriter
+            writer = PdfWriter()
+            writer.add_blank_page(100,100)
+            writer.write(f)
 
         self.patches = [
+            patch.object(ingest, "PAGE_BATCH_SIZE", 15),
             patch.object(ingest, "DB_FAISS_BASE", self.tmp),
             patch.object(ingest, "DB_FAISS_PATH", os.path.join(self.tmp, "db_faiss")),
             patch.object(ingest, "FULLTEXT_DIR", os.path.join(self.tmp, "fulltext")),
@@ -153,20 +161,20 @@ class IngestBatchingTests(unittest.TestCase):
         cnt = ingest.get_pdf_page_count(self.pdf)
         self.assertEqual(cnt, 1)
 
-    def test_batch_splitting_calculation(self):
-        with patch.object(ingest, "get_pdf_page_count", return_value=100):
-            with patch.object(ingest, "process_pdf", return_value=[]) as mock_process:
-                with patch.object(ingest, "FAISS", FakeFAISSStore):
-                    ingest.create_vector_store([self.pdf])
-                
-                self.assertEqual(mock_process.call_count, 7)
-                first_call_args = mock_process.call_args_list[0][1]
-                self.assertEqual(first_call_args["start_page_idx"], 0)
-                self.assertEqual(first_call_args["end_page_idx"], 15)
-                
-                last_call_args = mock_process.call_args_list[-1][1]
-                self.assertEqual(last_call_args["start_page_idx"], 90)
-                self.assertEqual(last_call_args["end_page_idx"], 100)
+    def test_final_partial_range_is_indexed_once_in_page_order(self):
+        import io
+        from pypdf import PdfReader, PdfWriter
+        from testing.compose_smoke import text_pdf
+        writer = PdfWriter()
+        for _ in range(32):
+            writer.add_page(PdfReader(io.BytesIO(text_pdf())).pages[0])
+        with open(self.pdf,"wb") as output:
+            writer.write(output)
+        result = ingest.create_vector_store([self.pdf])
+        self.assertTrue(result,result)
+        store = ingest.FAISS.load_local(ingest.DB_FAISS_PATH,MockEmbeddings(),allow_dangerous_deserialization=True)
+        self.assertEqual([store.docstore.search(store.index_to_docstore_id[i]).metadata["page_number"]
+                          for i in range(store.index.ntotal)],list(range(1,33)))
 
     def test_multiple_pdfs_global_concurrency(self):
         pdf_a = os.path.join(self.tmp, "pdf_a.pdf")
@@ -235,6 +243,42 @@ class IngestBatchingTests(unittest.TestCase):
                     self.assertEqual(len(res["failed_batches"]), 1)
                     self.assertIn("OCR device failure", res["failed_batches"][0])
                     self.assertEqual(res["processed_chunks"], 1)
+
+    def test_reverse_completion_order_survives_embedding_and_save(self):
+        import threading
+        import time
+        from langchain_core.embeddings import Embeddings
+        from langchain_community.vectorstores import FAISS
+        other = os.path.join(self.tmp, "other.pdf")
+        shutil.copyfile(self.pdf,other)
+        last_page_ready = threading.Event()
+        def extract(pdf_path,start_page_idx,**kwargs):
+            if pdf_path==self.pdf and start_page_idx==0:
+                self.assertTrue(last_page_ready.wait(4))
+            if start_page_idx==4:
+                last_page_ready.set()
+            label=os.path.basename(pdf_path)
+            return [Document(page_content=f"{label} page {start_page_idx+1}",metadata={"filename":label,"page":start_page_idx})]
+        class IndexedEmbeddings(Embeddings):
+            def embed_documents(self,texts):
+                if texts[0].endswith("1"):
+                    time.sleep(0.03)
+                return [[float(t[-1]),1.] for t in texts]
+            def embed_query(self,text):
+                return [1.,1.]
+        emb=IndexedEmbeddings()
+        with patch.object(ingest,"process_pdf",side_effect=extract), patch.object(ingest,"get_pdf_page_count",side_effect=[5,2]), \
+             patch.object(ingest,"PAGE_BATCH_SIZE",1),patch.object(ingest,"MAX_CONCURRENT_BATCHES",5),patch.object(ingest,"INGEST_MAX_WORKERS",5), \
+             patch.object(ingest,"EMBEDDING_BATCH_SIZE",1),patch.object(ingest.rc.Resources,"embeddings",return_value=emb):
+            self.assertTrue(ingest.create_vector_store([self.pdf,other]))
+            vs=FAISS.load_local(ingest.DB_FAISS_PATH,emb,allow_dangerous_deserialization=True)
+        pages=[1,2,3,4,5,1,2]
+        for index,page in enumerate(pages):
+            doc=vs.docstore.search(vs.index_to_docstore_id[index])
+            self.assertEqual(doc.metadata["page_number"],page)
+            self.assertEqual(doc.metadata["global_sequence"],index)
+            self.assertEqual(doc.metadata["pdf_index"],int(index>=5))
+            self.assertEqual(float(vs.index.reconstruct(index)[0]),page)
 
     def test_cancellation(self):
         import threading

@@ -1,142 +1,19 @@
 # Architecture
 
-```mermaid
-flowchart TB
+The public entry point is the non-root Nginx frontend on port 8080. Nginx serves Vite assets and proxies /api to a single FastAPI service. The API mounts the authentication router. The worker and maintenance service run entry points from the API image.
 
-    USER["👤 User"]
+| Component | State and responsibility |
+| --- | --- |
+| PostgreSQL | Accounts, subject collections, document ownership, hashes, lifecycle timestamps, usage, reservations and index deletion journals |
+| Redis and RQ | Queue, worker presence, conditional job transitions, cancellation and terminal metadata TTL |
+| Shared app-data volume | Per-account original PDFs and job lease files |
+| Shared index volume | Per-account FAISS flat index generations, manifest pointer, extracted pages and staging directories |
+| Model-cache volume | Shared CPU embedding model downloads |
+| Maintenance | A single scheduled sweep for expired indexes, unconsumed reservations, abandoned ingestion and staged artifacts |
+| React | In-memory session conversations, model choice, citation snapshots and on-demand local exports |
 
-    FRONTEND["⚛️ React + Vite"]
+The API derives the owner from a verified bearer token. Each account has a separate filesystem root derived from its ID. Retrieval loads that account's generation, then narrows the result to indexed, unexpired documents and the selected scope. Collections are subject groups within an account.
 
-    API["⚡ FastAPI"]
+Uploads reserve space in a database transaction. A unique owner/hash constraint prevents duplicate files within an account. Redis state updates use optimistic transactions. The worker extracts pages in bounded batches, embeds ordered chunks, serializes collection writes with a shared-volume OS lock, and publishes a validated generation by atomically replacing the manifest.
 
-    AUTH["🔐 Authentication"]
-
-    DB[("🐘 PostgreSQL")]
-
-    REDIS["🔴 Redis"]
-
-    WORKER["⚙️ Ingestion Worker"]
-
-    PDF["📄 PDF Extraction"]
-
-    EMBED["🧠 FastEmbed"]
-
-    FAISS[("🔎 FAISS Vectorstore")]
-
-    GROQ["🤖 Groq LLM"]
-
-    PROM["📊 Prometheus"]
-
-    GRAF["📈 Grafana"]
-
-    USER --> FRONTEND
-    FRONTEND --> API
-
-    API --> AUTH
-    AUTH --> DB
-
-    API --> REDIS
-    REDIS --> WORKER
-
-    WORKER --> PDF
-    PDF --> EMBED
-    EMBED --> FAISS
-
-    API --> FAISS
-    API --> GROQ
-
-    API --> PROM
-    PROM --> GRAF
-```
-
----
-
-## Key Design Decision
-
-The ingestion pipeline is intentionally **decoupled from the chat API**.
-
-A simpler implementation could process everything inside the upload request:
-
-```text
-Upload
-  │
-  ▼
-Extract
-  │
-  ▼
-Embed
-  │
-  ▼
-Build FAISS
-  │
-  ▼
-Return
-```
-
-This can become problematic when processing large documents.
-
-Medibot instead uses:
-
-```text
-                    PDF Upload
-                        │
-                        ▼
-                  ┌───────────┐
-                  │  FastAPI  │
-                  └─────┬─────┘
-                        │
-                        ▼
-                  ┌───────────┐
-                  │   Redis   │
-                  │   Queue   │
-                  └─────┬─────┘
-                        │
-                        ▼
-                ┌───────────────┐
-                │ Ingest Worker │
-                └───────┬───────┘
-                        │
-                        ▼
-              PDF → Embed → FAISS
-```
-
-This allows the system to scale **chat traffic and document processing independently**.
-
----
-
-## Scaling Philosophy
-
-Medibot separates **chat traffic** from **document ingestion**.
-
-```text
-                    MEDIBOT
-                       │
-          ┌────────────┴────────────┐
-          │                         │
-          ▼                         ▼
-      CHAT PATH               INGESTION PATH
-          │                         │
-          ▼                         ▼
-       FastAPI                    Redis
-          │                         │
-          ▼                         ▼
-        Groq                  RQ Workers
-                                    │
-                                    ▼
-                           PDF + Embeddings
-                                    │
-                                    ▼
-                                  FAISS
-```
-
-This architecture allows:
-
-```text
-API replicas        → scale independently
-Ingestion workers   → scale independently
-Redis               → decouple workloads
-Vector storage      → persist knowledge
-Monitoring          → observe the system
-```
-
----
+SQLite and local background execution support single-machine tests. Compose explicitly requires PostgreSQL, Redis and a registered RQ worker. Optional monitoring uses a Compose profile. Historical Kubernetes manifests are outside the supported Compose deployment.
