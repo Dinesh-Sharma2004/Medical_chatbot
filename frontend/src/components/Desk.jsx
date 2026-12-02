@@ -242,11 +242,11 @@ export const bytes = (n) =>
   n == null
     ? "—"
     : n >= 1073741824
-      ? (n / 1073741824).toFixed(1) + " GB"
+      ? (n / 1073741824).toFixed(1) + " GiB"
       : n >= 1048576
-        ? (n / 1048576).toFixed(1) + " MB"
+        ? (n / 1048576).toFixed(1) + " MiB"
         : n >= 1024
-          ? Math.ceil(n / 1024) + " KB"
+          ? Math.ceil(n / 1024) + " KiB"
           : n + " B";
 export function remaining(doc, now = Date.now()) {
   if (!doc.index_expires_at) return "";
@@ -258,14 +258,18 @@ export function remaining(doc, now = Date.now()) {
       : minutes + " min remaining";
 }
 export function Storage({ data }) {
+  if (!Number.isFinite(data?.physical_free))
+    return <p role="status">Storage measurement unavailable.</p>;
   return (
     <dl className="metrics">
       {[
+        ["Free disk space for PDFs and indexes", data.physical_free],
         ["Original PDFs", data.pdf_bytes],
         ["Active indexes", data.user_index_bytes],
-        ["Available for indexes", data.available_index_bytes],
+        ["Reserved disk headroom", data.headroom_bytes],
+        ["Index allowance after limits and reservations", data.available_index_bytes],
         ["Processing reservations", data.temporary_reserved_bytes],
-      ].map(([label, n]) => (
+      ].filter(([, n]) => Number.isFinite(n)).map(([label, n]) => (
         <div key={label}>
           <dt>{label}</dt>
           <dd>{bytes(n)}</dd>

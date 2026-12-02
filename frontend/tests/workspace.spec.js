@@ -63,6 +63,18 @@ test.beforeEach(async ({ page }) => {
     });
   });
 });
+test("library distinguishes a full disk from an unavailable measurement", async ({ page }) => {
+  const summary = "**/api/storage/summary";
+  await page.route(summary, (route) => route.fulfill({ json: { physical_free: 0 } }));
+  await page.goto("/upload");
+  const storage = page.getByRole("heading", { name: "Storage availability" }).locator("..");
+  await expect(storage.getByText("0 B", { exact: true })).toBeVisible();
+  await page.route(summary, (route) => route.fulfill({ status: 503 }));
+  await page.reload();
+  await expect(storage.getByRole("status")).toHaveText("Storage measurement unavailable.");
+  await expect(storage.locator("dd")).toHaveCount(0);
+});
+
 test("chat context, manual exports and refresh privacy", async ({ page }) => {
   const requests = [];
   await page.route("**/api/ask/stream", (route) => {

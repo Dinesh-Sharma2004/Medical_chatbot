@@ -274,18 +274,15 @@ export default function UploadPage({ token }) {
           </div>
         )}
       </div>
+      {library && (
+        <section className="panel">
+          <h2>Storage availability</h2>
+          <Storage data={library.summary} />
+        </section>
+      )}
       {estimate && (
         <div className="panel space-y-2">
-          <h2>Storage availability</h2>
-          {library && (
-            <>
-              <Storage data={library.summary} />
-              <p>
-                Physical disk free {mb(library.summary.physical_free)} ·
-                Reserved headroom {mb(library.summary.headroom_bytes)}
-              </p>
-            </>
-          )}
+          <h2>Upload estimate</h2>
           <p>
             {pending
               .map(
@@ -300,7 +297,7 @@ export default function UploadPage({ token }) {
               .join(", ")}
           </p>
           <p>
-            Available index capacity {mb(estimate.available_index_bytes)} ·
+            Index allowance at preflight {mb(estimate.available_index_bytes)} ·
             Current index usage {mb(estimate.user_index_bytes)}
           </p>
           <p>
@@ -434,12 +431,6 @@ export default function UploadPage({ token }) {
           {...{ d, jobs, clock, subjects, token, action }}
         />
       ))}
-      {library && (
-        <details className="panel">
-          <summary>Storage details</summary>
-          <Storage data={library.summary} />
-        </details>
-      )}
     </section>
   );
 }

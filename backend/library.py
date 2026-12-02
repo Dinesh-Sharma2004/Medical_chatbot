@@ -204,15 +204,8 @@ def space(conn, owner):
 
     directory = Path(rc.DB_FAISS_BASE)
     directory.mkdir(parents=True, exist_ok=True)
-    disk = shutil.disk_usage(directory)
-    physical = min(
-        disk.free,
-        shutil.disk_usage(
-            Path(db.AUTH_DB_PATH).parent
-            if Path(db.AUTH_DB_PATH).parent.exists()
-            else directory
-        ).free,
-    )
+    # Uploads and indexes may be on different Docker volumes. Both must fit.
+    physical = min(shutil.disk_usage(db.DATA_DIR).free, shutil.disk_usage(directory).free)
     headroom = int(os.getenv("STORAGE_RESERVED_HEADROOM_MB", 2048)) * 1048576
     user_quota = int(os.getenv("INDEX_STORAGE_QUOTA_MB_PER_USER", 256)) * 1048576
     global_quota = int(os.getenv("INDEX_STORAGE_GLOBAL_QUOTA_MB", 4096)) * 1048576

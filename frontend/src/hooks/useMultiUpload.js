@@ -18,7 +18,7 @@ export function useMultiUpload(token) {
       try {
         const [data, summary] = await Promise.all([
           requestApi(token, "/documents"),
-          requestApi(token, "/storage/summary"),
+          requestApi(token, "/storage/summary").catch(() => null),
         ]);
         data.summary = summary;
         const ids = [
@@ -47,7 +47,10 @@ export function useMultiUpload(token) {
         )
           delay = 30000;
       } catch (e) {
-        if (!stopped) setError(e.message);
+        if (!stopped) {
+          setError(e.message);
+          setLibrary((previous) => previous && { ...previous, summary: null });
+        }
         delay = 8000;
       }
       if (!stopped) timer = setTimeout(poll, delay);
