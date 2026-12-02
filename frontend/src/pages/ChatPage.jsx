@@ -3,6 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import {
   BookOpen,
   MessageCircle,
+  Download,
+  Sparkles,
   Send,
   Square,
   Trash2,
@@ -24,7 +26,7 @@ function RichText({ text }) {
   }, [text]);
   return <div className="prose" ref={ref} />;
 }
-function Evidence({ sources, token, panelRef }) {
+function Evidence({ sources, token }) {
   async function open(s) {
     try {
       const url = URL.createObjectURL(await fetchSourcePdf(s.docId, token));
@@ -39,29 +41,15 @@ function Evidence({ sources, token, panelRef }) {
     }
   }
   return (
-    <details
-      ref={panelRef}
-      open={window.innerWidth > 850}
-      className="chat-side"
-    >
-      <summary>
-        <BookOpen size={17} /> Answer sources
-      </summary>
-      {sources.length ? (
-        sources.map((s, i) => (
-          <section key={i}>
-            <button onClick={() => open(s)}>
-              {s.filename} · p. {s.page}
-            </button>
-            <blockquote>{s.snippet}</blockquote>
-          </section>
-        ))
-      ) : (
-        <p>
-          Cited pages and excerpts appear here when an answer uses your PDFs.
-        </p>
-      )}
-    </details>
+    <div className="citations">
+      {sources.map((s, i) => (
+        <details key={i}>
+          <summary><BookOpen size={14} aria-hidden="true" /> [{i + 1}] {s.filename} · p. {s.page}</summary>
+          {s.snippet && <blockquote>{s.snippet}</blockquote>}
+          <button type="button" onClick={() => open(s)}>Open cited page</button>
+        </details>
+      ))}
+    </div>
   );
 }
 export default function ChatPage({ token, history }) {
@@ -86,8 +74,7 @@ export default function ChatPage({ token, history }) {
   const [input, setInput] = useState(""),
     [draft, setDraft] = useState(null),
     [mode, setMode] = useState("basic"),
-    [style, setStyle] = useState(""),
-    [sourceIndex, setSourceIndex] = useState(null);
+    [style, setStyle] = useState("");
   const { ask, isLoading, cancel } = useAskStream(token);
   const request = useRef(null),
     bottom = useRef(null);
@@ -120,17 +107,12 @@ export default function ChatPage({ token, history }) {
       : available[0],
     fallback = available.find((m) => modelKey(m) === backup && m !== model);
   const turns = draft || activeChat?.messages || [];
-  const panelRef = useRef(null),
-    transcript = useRef(null),
+  const transcript = useRef(null),
     following = useRef(true);
   useEffect(() => {
     if (following.current && transcript.current)
       transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [turns]);
-  const evidence =
-    turns[sourceIndex]?.sources ||
-    [...turns].reverse().find((m) => m.sources?.length)?.sources ||
-    [];
   const ids = picked?.filter((id) => docs.some((d) => d.id === id));
   const canSend = Boolean(model && docs.length && (ids == null || ids.length));
   function stop() {
@@ -147,7 +129,6 @@ export default function ChatPage({ token, history }) {
       rid = crypto.randomUUID?.() || String(Date.now());
     request.current = rid;
     setInput("");
-    setSourceIndex(null);
     const selection = { provider: model.provider, model: model.model_id };
     const rows = [
       ...base,
@@ -225,7 +206,7 @@ export default function ChatPage({ token, history }) {
       <div className="chat-grid">
         <details open={window.innerWidth > 850} className="chat-side">
           <summary>
-            <FileText size={17} /> Document context
+            <FileText size={17} /> Active study sources
           </summary>
           {collections.length > 0 && (
             <label>
@@ -270,7 +251,7 @@ export default function ChatPage({ token, history }) {
               />
               <span>
                 {d.filename}
-                <small>Indexed · {remaining(d)}</small>
+                <small>Indexed{d.pages ? ` · ${d.pages} pages` : ''} · {remaining(d)}</small>
               </span>
             </label>
           ))}
@@ -281,9 +262,11 @@ export default function ChatPage({ token, history }) {
               <Link to="/upload">Open library</Link>
             </p>
           )}
+          <Link className="library-link" to="/upload">Manage PDFs →</Link>
         </details>
         <div className="conversation">
           <div className="chat-actions">
+            <strong>{ids?.length ?? docs.length} active {(ids?.length ?? docs.length) === 1 ? "PDF" : "PDFs"}</strong>
             {activeChat?.messages.length > 0 && (
               <>
                 <button
@@ -293,7 +276,7 @@ export default function ChatPage({ token, history }) {
                     )
                   }
                 >
-                  Export chat as PDF
+                  <Download size={15} /> Export chat as PDF
                 </button>
                 <button
                   className="iconbutton"
@@ -302,7 +285,6 @@ export default function ChatPage({ token, history }) {
                     if (confirm("Clear this conversation?")) {
                       stop();
                       clearAllChats();
-                      setSourceIndex(null);
                     }
                   }}
                 >
@@ -342,7 +324,7 @@ export default function ChatPage({ token, history }) {
             )}
             {turns.map((m, i) => (
               <article key={i} className={"turn " + m.role}>
-                <strong>{m.role === "user" ? "You" : "Medibot"}</strong>
+                <strong className="turn-author">{m.role === "user" ? "You" : <><Sparkles size={17} aria-hidden="true" /> Medibot synthesis</>}</strong>
                 {m.role === "user" ? (
                   <p>{m.content}</p>
                 ) : (
@@ -356,20 +338,8 @@ export default function ChatPage({ token, history }) {
                     <small>
                       {m.provider} · {m.model}
                     </small>
+                    {!!m.sources?.length && <Evidence sources={m.sources} token={token} />}
                     <div className="row">
-                      {!!m.sources?.length && (
-                        <button
-                          onClick={() => {
-                            setSourceIndex(i);
-                            panelRef.current.open = true;
-                            panelRef.current.scrollIntoView({
-                              block: "nearest",
-                            });
-                          }}
-                        >
-                          View {m.sources.length} sources
-                        </button>
-                      )}
                       {m.status !== "streaming" && (
                         <button
                           aria-label="Copy response"
@@ -513,7 +483,6 @@ export default function ChatPage({ token, history }) {
           </details>
           {modelError && <p role="alert">{modelError}</p>}
         </div>
-        <Evidence panelRef={panelRef} sources={evidence} token={token} />
       </div>
     </>
   );

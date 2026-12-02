@@ -1157,3 +1157,74 @@ details.panel summary {
     bottom: 78px;
   }
 }
+
+/* Study chat uses the warm paper palette in both workspace themes. */
+.chat-main {
+  --paper: #fbf9f6;
+  --surface: #fff;
+  --rail: #f5f3f0;
+  --line: #dec0b7;
+  --ink: #26211e;
+  --muted: #614d45;
+  --green: #781f00;
+  --wash: #f5e4dd;
+  color: var(--ink);
+  background: var(--paper);
+}
+.dark .chat-main {
+  --paper: #191715;
+  --surface: #262320;
+  --rail: #2f2a26;
+  --line: #68544b;
+  --ink: #f5ede6;
+  --muted: #d6c2b6;
+  --green: #ffb59f;
+  --wash: #483128;
+}
+.chat-main .chat-grid {
+  grid-template-columns: minmax(170px, 1fr) minmax(0, 3fr);
+  gap: clamp(12px, 2vw, 32px);
+}
+.chat-side { background: var(--rail); }
+.chat-side .check:has(span) {
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.library-link { display: inline-block; margin-block: 8px; font-weight: 600; }
+.chat-main .conversation { background: var(--paper); border: 0; box-shadow: none; min-width: 0; }
+.chat-actions { min-height: 48px; padding: 4px 0 10px; }
+.chat-actions strong { margin-right: auto; color: var(--muted); }
+.chat-main button { border-radius: 100px; }
+.chat-main .transcript { padding: clamp(12px, 2vw, 24px) 6px; }
+.chat-main .turn { padding: clamp(14px, 2vw, 24px); border-radius: 16px; }
+.turn.user { background: var(--rail); margin-left: auto; width: fit-content; max-width: 88%; }
+.turn.assistant, .chat-main .composer {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 6px #4b291308;
+}
+.turn-author { display: flex; align-items: center; gap: 8px; color: var(--green); }
+.citations { margin-block: 12px; display: grid; gap: 8px; }
+.citations details { min-width: 0; }
+.citations summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  padding: 5px 12px;
+  border-radius: 100px;
+  border: 1px solid var(--line);
+  font: 12px/1.5 ui-monospace, monospace;
+}
+.citations details[open] { background: var(--rail); border-radius: 12px; padding: 12px; }
+.citations summary:hover, .citations details[open] summary { background: var(--wash); }
+.citations blockquote { border-inline-start: 2px solid var(--line); padding-inline-start: 12px; margin: 12px 0; }
+.chat-main .composer { border-radius: 20px; }
+.chat-main .composer textarea { min-height: 56px; border: none; background: transparent; }
+.chat-main .options { border: 0; color: var(--muted); }
+.chat-empty .tile { background: var(--wash); color: var(--green); }
+@media (max-width: 850px) {
+  .chat-main .chat-grid { grid-template-columns: minmax(0, 1fr); }
+}

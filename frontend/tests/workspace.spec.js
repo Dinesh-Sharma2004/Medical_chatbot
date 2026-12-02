@@ -268,7 +268,9 @@ test("uses the chosen model and document subset and reveals the cited excerpt", 
   await page.getByLabel("Study model").selectOption("groq/second");
   await page.getByLabel("Study question").fill("Explain this page");
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByText("[1] first.pdf · p. 2", { exact: true }).click();
   await expect(page.getByText("An excerpt on page two.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open cited page" })).toBeVisible();
   await expect(page.locator(".prose strong")).toHaveText(
     "Grounded explanation",
   );
