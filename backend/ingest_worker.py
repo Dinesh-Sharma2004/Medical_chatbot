@@ -88,6 +88,15 @@ def _execute(job_id, pdf_paths):
             if result
             else "; ".join(result.get("failed_batches", [])) or status
         )
+        if result.get("skipped_page_count"):
+            omitted = "; ".join(r["filename"] + ": " + ", ".join(map(str, r["pages"])) for r in result["skipped_pages"])
+            if result:
+                detail = f"Indexed successfully. Extracted {result['extracted_pages']} of {result['total_pages']} pages."
+            detail += f" Skipped pages: {omitted}."
+        if result:
+            empty = [r["filename"] for r in result.get("file_outcomes", []) if not r["extracted_pages"]]
+            if empty:
+                detail += " No usable text in " + ", ".join(empty) + "."
         changes = {
             **result,
             "status": status,
@@ -104,7 +113,9 @@ def _execute(job_id, pdf_paths):
         if status != "completed":
             if (job_store.get_job(job_id) or {}).get("status") == "canceled":
                 status = "canceled"
-            library.update_status(job_id, status)
+            skipped = {doc_id: report["skipped"] for doc_id, report in
+                       zip(job["document_ids"], result.get("file_outcomes", []))}
+            library.update_status(job_id, status, skipped)
         job_store.put_job(job_id, changes, expected={"processing", "committing"})
         return bool(result)
     except Exception:

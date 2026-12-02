@@ -11,11 +11,13 @@ export default function DocumentRow({
   token,
   action,
 }) {
+  const job = jobs[d.job_id];
+  const batchFinished = job?.status === "completed";
   return (
     <article className="panel document" id={"doc-" + d.id}>
       <Status
         value={
-          jobs[d.job_id]?.stage ||
+          (!batchFinished && job?.stage) ||
           (d.index_status === "completed" && remaining(d, clock) === "Expired"
             ? "expired"
             : d.index_status)
@@ -48,21 +50,26 @@ export default function DocumentRow({
           </p>
         )}
       </details>
-      {jobs[d.job_id] && (
+      {!!d.skipped_pages?.length && (
+        <p role="status"><strong>Skipped pages</strong> · {d.skipped_pages.join(", ")}. These pages had no readable embedded text and were excluded from the index.</p>
+      )}
+      {batchFinished && d.status === "error" && <p role="status">No usable text was found in this PDF.</p>}
+      {job && !batchFinished && (
         <p role="status">
           {jobs[d.job_id].detail}{" "}
           {jobs[d.job_id].progress != null ? jobs[d.job_id].progress + "%" : ""}
         </p>
       )}
-      {jobs[d.job_id] && (
+      {job && !batchFinished && (
         <progress
           aria-label="Indexing progress"
           value={jobs[d.job_id].progress}
           max="100"
         />
       )}
-      {jobs[d.job_id]?.total_pages > 0 && <small>
-        {jobs[d.job_id].processed_pages || 0} / {jobs[d.job_id].total_pages} pages ·{" "}
+      {!batchFinished && jobs[d.job_id]?.total_pages > 0 && <small>
+        {job.processed_pages || 0} / {job.total_pages} pages checked ·{" "}
+        {job.extracted_pages != null && <>{job.extracted_pages} extracted · {job.blank_pages} blank · {job.skipped_page_count} skipped · </>}
         {jobs[d.job_id].processed_chunks || 0} chunks ·{" "}
         {jobs[d.job_id].embedded_chunks || 0} embeddings
       </small>}

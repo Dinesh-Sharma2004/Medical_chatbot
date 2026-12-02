@@ -406,6 +406,46 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(reconcile(owner, "repair")["removed"], 1)
         self.assertTrue(Path(main.rc.collection_index(owner)).exists())
 
+    def test_partial_index_retains_page_numbers_and_file_outcomes(self):
+        from pypdf import PdfReader
+        from testing.compose_smoke import scan_pdf
+        scan = scan_pdf()
+        writer = PdfWriter()
+        for number in range(1, 61):
+            blob = scan if number == 45 else sample_pdf(f"Study section {number}")
+            writer.add_page(PdfReader(io.BytesIO(blob)).pages[0])
+        out = io.BytesIO()
+        writer.write(out)
+        originals = {"mixed.pdf": out.getvalue(), "scan.pdf": scan, "notes.pdf": sample_pdf("notes")}
+        files = [{"filename": name, "size_bytes": len(data), "pages": 60 if name == "mixed.pdf" else 1}
+                 for name, data in originals.items()]
+        ticket = self.client.post("/api/storage/prepare-upload", headers=self.alice,
+                                  json={"files": files}).json()["reservation_id"]
+        response = self.client.post("/api/upload/batch", headers=self.alice,
+                                    files=[("files", (n, b, "application/pdf")) for n, b in originals.items()],
+                                    data={"reservation_id": ticket})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.enterContext(patch.object(ingest, "PAGE_BATCH_SIZE", 8))
+        self.run_job(response.json())
+        state = main.job_store.get_job(response.json()["job_id"])
+        self.assertEqual((state["processed_pages"], state["extracted_pages"], state["blank_pages"],
+                          state["skipped_page_count"]), (62, 60, 0, 2))
+        self.assertEqual({r["filename"]: r["pages"] for r in state["skipped_pages"]},
+                         {"mixed.pdf": [45], "scan.pdf": [1]})
+        docs = self.client.get("/api/documents", headers=self.alice).json()["documents"]
+        self.assertEqual({d["filename"]: d["index_status"] for d in docs},
+                         {"mixed.pdf": "completed", "scan.pdf": "error", "notes.pdf": "completed"})
+        mixed = next(d for d in docs if d["filename"] == "mixed.pdf")
+        self.assertEqual(mixed["skipped_pages"], [45])
+        self.assertEqual(self.client.get("/api/documents/" + mixed["id"] + "/pdf",
+                                         headers=self.alice).content, originals["mixed.pdf"])
+        store = ingest.FAISS.load_local(main.rc.collection_index(state["owner_user_id"]),
+                                        OfflineEmbeddings(), allow_dangerous_deserialization=True)
+        pages = [d.metadata for d in store.similarity_search("Study section", k=62)
+                 if d.metadata["filename"] == "mixed.pdf"]
+        self.assertEqual(sorted(main.rc.display_page(m["page"], m) for m in pages),
+                         [n for n in range(1, 61) if n != 45])
+
     def test_genuine_scanned_page(self):
         from PIL import Image, ImageDraw, ImageFont
 
@@ -418,7 +458,7 @@ class ApiTests(unittest.TestCase):
         image.save(data, format="PDF", resolution=120)
         from pypdf import PdfReader
         writer = PdfWriter()
-        for blob in (sample_pdf("native"), data.getvalue(), data.getvalue()):
+        for blob in (data.getvalue(), data.getvalue(), data.getvalue()):
             writer.add_page(PdfReader(io.BytesIO(blob)).pages[0])
         data = io.BytesIO()
         writer.write(data)
@@ -438,7 +478,8 @@ class ApiTests(unittest.TestCase):
         state = main.job_store.get_job(job_id)
         self.assertEqual(state["status"], "error")
         self.assertIn("scan.pdf", state["detail"])
-        self.assertIn("pages 2, 3", state["detail"])
+        self.assertEqual(state["skipped_pages"][0]["pages"], [1, 2, 3])
+        self.assertIn("No usable text", state["detail"])
         self.assertEqual(Path(job["files"][0]).read_bytes(), data.getvalue())
         self.assertEqual((active / "index.faiss").read_bytes(), before)
 

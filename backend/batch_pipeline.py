@@ -52,12 +52,19 @@ class NativeReaders:
         child.stdin.flush()
         future = self.responses.submit(child.stdout.readline)
         try:
-            reply = json.loads(future.result(timeout=60))
+            line = future.result(timeout=60)
+            if not line:
+                raise OSError("Native PDF reader stopped unexpectedly")
+            reply = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise OSError("Invalid response from native PDF reader") from exc
         except TimeoutError:
             child.kill()
             child.wait()
             raise TimeoutError("Native page reader exceeded its time limit")
         if "error" in reply:
+            if reply["error"] in {"ImportError", "ModuleNotFoundError", "MemoryError", "OSError", "FileNotFoundError", "PermissionError"}:
+                raise OSError("Native PDF reader unavailable: " + reply["error"])
             raise ValueError("Native PDF reader: " + reply["error"])
         return reply["pages"]
 

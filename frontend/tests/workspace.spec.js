@@ -373,4 +373,11 @@ test("retains an expired PDF and recovers the indexing job after refresh", async
   await expect(
     page.getByRole("button", { name: "Re-index PDF" }),
   ).toBeVisible();
+  status = "completed";
+  await page.route("**/api/documents", (route) => route.fulfill({
+    json: { documents: [{ ...doc(), index_expires_at: Date.now() / 1000 + 3600, skipped_pages: [45] }] },
+  }));
+  await page.reload();
+  await expect(page.getByRole("status").filter({ hasText: /Skipped pages.*45/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Study this PDF/ })).toBeVisible();
 });

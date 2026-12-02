@@ -78,10 +78,18 @@ class ParallelPipelineTests(unittest.TestCase):
                 else:
                     writer.add_blank_page(350, 200)
             writer.write(path)
-            with self.assertRaises(ingest.UnextractablePages) as exc:
-                ingest.process_pdf_range(str(path), 0, 5, fulltext_dir=root)
-            self.assertEqual(exc.exception.pages, [3, 5])
-            self.assertFalse(list(Path(root).glob("*.txt")))
+            outcomes = {"blank": [], "skipped": []}
+            chunks = ingest.process_pdf_range(str(path), 0, 5, fulltext_dir=root, page_outcomes=outcomes)
+            self.assertEqual(outcomes, {"blank": [2, 4], "skipped": [3, 5], "reason": "No readable embedded text"})
+            self.assertEqual([c.metadata["page_label"] for c in chunks], [1])
+
+    def test_missing_poppler_is_fatal_not_a_skipped_page(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "scan.pdf"
+            path.write_bytes(scan_pdf())
+            with patch("backend.ingest.subprocess.run", side_effect=FileNotFoundError("pdftotext")):
+                with self.assertRaises(FileNotFoundError):
+                    ingest.process_pdf_range(str(path), 0, 1, fulltext_dir=root)
 
     def test_sorted_native_fallbacks_preserve_rotated_table_and_unicode(self):
         import pymupdf
