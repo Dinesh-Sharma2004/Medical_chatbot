@@ -1,6 +1,6 @@
 # Medibot
 
-Medibot is a source-grounded medical study workspace. Students upload lecture PDFs, organize subjects, ask questions with page citations, and generate flashcards, multiple-choice questions and revision outlines. Accounts and PDFs persist. Study chats live in the open app's memory. Export a Markdown or JSON file, or choose PDF and Save as PDF in the browser print dialog, before refreshing.
+Medibot is a source-grounded medical study workspace. Students upload lecture PDFs, organize subjects, ask questions with page citations, and generate flashcards, multiple-choice questions and revision outlines. Accounts and PDFs persist. Study chats live in the open app's memory. Choose **Export chat as PDF** to download a copy before refreshing.
 
 An index is available for two hours after a successful commit. Expiry removes its vectors and extracted page text. The original PDF stays in My library and can be re-indexed.
 
@@ -37,3 +37,4 @@ Open [Medibot locally](http://localhost:8080), register an account and open **My
 - [API](docs/api.md), [security](docs/security.md) and [troubleshooting](docs/troubleshooting.md)
 - [Deployment](docs/deployment.md) and [Ubuntu operations and backups](ops/production-guide.md)
 - [Local validation and exact file inventory](docs/local-validation.md)
+- [Dependency audit, worker sizing and benchmarks](docs/ingestion-audit.md)

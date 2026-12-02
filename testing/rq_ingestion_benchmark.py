@@ -69,4 +69,3 @@ if __name__=="__main__":
     parser.add_argument("--pages",type=int,default=16)
     args=parser.parse_args()
     run(args.base,args.workers,args.pages)
-

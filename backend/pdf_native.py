@@ -25,4 +25,3 @@ if __name__ == "__main__":
         except Exception as exc:
             reply = {"error":type(exc).__name__}
         print(json.dumps(reply), flush=True)
-

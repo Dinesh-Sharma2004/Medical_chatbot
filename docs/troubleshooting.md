@@ -11,5 +11,5 @@
 | Preflight reports insufficient storage | Review original and index quotas, outstanding reservations, required temporary staging and physical headroom. Select specific indexes for removal and confirm, or reduce the upload size. |
 | PDF still exists after expiry | Download or re-index it from My library. The expiry applies to derived index data. |
 | Unmapped old vectorstore | Run the audit. Preserve the old files and establish ownership independently before re-uploading under the correct account. |
-| User chats disappear after refresh | Chat is memory-only. Export before refreshing. Browser PDF export uses the system print dialog. |
+| User chats disappear after refresh | Chat is memory-only. Export before refreshing. Use **Export chat as PDF** to download the conversation and citations. |
 | Deletion fails | Inspect storage availability for a staged replacement and run audit. Keep the current generation intact. Repeat the same authorized deletion after resolving the error. |

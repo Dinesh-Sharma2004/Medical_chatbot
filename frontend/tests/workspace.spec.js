@@ -1,3 +1,4 @@
+import { inflateSync } from "node:zlib";
 import { test, expect } from "@playwright/test";
 import { PDFDocument } from "pdf-lib";
 import fs from "node:fs/promises";
@@ -98,32 +99,35 @@ test("chat context, manual exports and refresh privacy", async ({ page }) => {
     "Private study question",
     "Study response",
   ]);
-  for (const format of ["md", "json"]) {
-    await page.getByLabel("Export format").selectOption(format);
-    const waiting = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Export chat" }).click();
-    const file = await waiting;
-    const body = await fs.readFile(await file.path(), "utf8");
-    for (const value of [
-      "Private study question",
-      "Lecture.pdf",
-      "Snapshot evidence",
-      "groq",
-      "test",
-    ])
-      expect(body).toContain(value);
-  }
-  await page.evaluate(
-    () =>
-      (window.print = () => {
-        window.printedText = document.querySelector("#chat-print").textContent;
-      }),
-  );
-  await page.getByLabel("Export format").selectOption("pdf");
-  await page.getByRole("button", { name: "Export chat" }).click();
-  await expect
-    .poll(() => page.evaluate(() => window.printedText))
-    .toContain("Snapshot evidence");
+  const waiting = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export chat as PDF" }).click();
+  const download = await waiting;
+  expect(download.suggestedFilename()).toBe("medibot-chat.pdf");
+  const bytes = await fs.readFile(await download.path());
+  expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
+  const pdf = await PDFDocument.load(bytes);
+  expect(pdf.getPageCount()).toBeGreaterThan(0);
+  const streams = pdf.context
+    .enumerateIndirectObjects()
+    .map(([, obj]) => obj.getContents?.())
+    .filter(Boolean)
+    .flatMap((bytes) => {
+      try {
+        return [inflateSync(bytes).toString("latin1")];
+      } catch {
+        return [];
+      }
+    })
+    .join("");
+  for (const value of [
+    "Private study question",
+    "Study response",
+    "Lecture.pdf",
+    "Snapshot evidence",
+    "groq",
+    "test",
+  ])
+    expect(streams.toLowerCase()).toContain(Buffer.from(value).toString("hex"));
   expect(
     await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
   ).not.toContain("Private study question");

@@ -12,7 +12,7 @@ npx playwright install chromium
 npm test
 ```
 
-Set PLAYWRIGHT_CHROMIUM_EXECUTABLE to use an installed Chromium-based browser. Browser tests exercise the UI against controlled API responses and inspect downloads, the print view, reload and storage preflight.
+Set PLAYWRIGHT_CHROMIUM_EXECUTABLE to use an installed Chromium-based browser. Browser tests exercise the UI against controlled API responses and inspect the downloaded PDF, reload and storage preflight.
 
 For full integration, start Compose and open the frontend. Use a synthetic text PDF and an image-only PDF. Confirm preflight before transferring files. Follow RQ processing to completion and ask a question. Validate the PDF page through a citation. Test with a second account. Verify that index deletion retains the original and re-indexing renews its two-hour window. Audit the resulting collection.
 

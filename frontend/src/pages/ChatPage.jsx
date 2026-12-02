@@ -87,7 +87,6 @@ export default function ChatPage({ token, history }) {
     [draft, setDraft] = useState(null),
     [mode, setMode] = useState("basic"),
     [style, setStyle] = useState(""),
-    [format, setFormat] = useState("md"),
     [sourceIndex, setSourceIndex] = useState(null);
   const { ask, isLoading, cancel } = useAskStream(token);
   const request = useRef(null),
@@ -285,28 +284,16 @@ export default function ChatPage({ token, history }) {
         </details>
         <div className="conversation">
           <div className="chat-actions">
-            <label>
-              Export format{" "}
-              <select
-                aria-label="Export format"
-                value={format}
-                onChange={(e) => setFormat(e.target.value)}
-              >
-                <option value="md">Markdown</option>
-                <option value="pdf">PDF</option>
-                <option value="json">JSON</option>
-              </select>
-            </label>
             {activeChat?.messages.length > 0 && (
               <>
                 <button
                   onClick={() =>
-                    exportChat(activeChat, format).catch((e) =>
+                    exportChat(activeChat).catch((e) =>
                       pushToast({ title: "Export failed", msg: e.message }),
                     )
                   }
                 >
-                  Export chat
+                  Export chat as PDF
                 </button>
                 <button
                   className="iconbutton"

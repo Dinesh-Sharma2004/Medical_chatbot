@@ -65,4 +65,3 @@ class NativeReaders:
                 child.kill()
                 child.wait()
             child.stdout.close()
-
