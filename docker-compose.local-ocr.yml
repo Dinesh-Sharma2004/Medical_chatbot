@@ -4,9 +4,10 @@ services:
     environment:
       OCR_ENABLED: "true"
       OCR_QUEUE_NAME: ocr
-      OCR_MAX_IN_FLIGHT_RANGES: "${OCR_MAX_IN_FLIGHT_RANGES:-8}"
+      OCR_MAX_IN_FLIGHT_RANGES: "${OCR_MAX_IN_FLIGHT_RANGES:-2}"
       OCR_PAGE_RANGE_SIZE: "${OCR_PAGE_RANGE_SIZE:-10}"
-      OCR_TIMEOUT_SECONDS: "60"
+      OCR_NATIVE_RANGE_WORKERS: "${OCR_NATIVE_RANGE_WORKERS:-2}"
+      OCR_TIMEOUT_SECONDS: "120"
     depends_on:
       ocr:
         condition: service_healthy
@@ -19,7 +20,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       OCR_QUEUE_NAME: ocr
       OCR_CPU_THREADS: "${OCR_CPU_THREADS:-1}"
-      OCR_WORKER_PROCESSES: "${OCR_WORKER_PROCESSES:-2}"
+      OCR_WORKER_PROCESSES: "${OCR_WORKER_PROCESSES:-1}"
       OCR_MEMORY_BUDGET_MB: "${OCR_MEMORY_BUDGET_MB:-0}"
       OCR_APP_MEMORY_RESERVE_MIB: "1200"
       OCR_BATCH_SIZE: "${OCR_BATCH_SIZE:-4}"
@@ -32,10 +33,10 @@ services:
     volumes:
       - app-data:/app/backend/data:ro
       - ocr-model-cache:/models
-    mem_limit: ${OCR_WORKER_MEMORY_LIMIT:-1100m}
+    mem_limit: ${OCR_WORKER_MEMORY_LIMIT:-1400m}
     cpus: ${OCR_WORKER_CPUS:-1}
     deploy:
-      replicas: ${OCR_WORKER_PROCESSES:-2}
+      replicas: ${OCR_WORKER_PROCESSES:-1}
     restart: unless-stopped
     stop_grace_period: 70s
     depends_on:

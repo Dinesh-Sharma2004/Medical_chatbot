@@ -5,6 +5,7 @@ import os
 import threading
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 from redis import Redis
@@ -39,8 +40,11 @@ def failed_page(payload, number, reason):
                 extraction_method="paddleocr", model_tier=os.getenv("OCR_MODEL_TIER", "small"))
 
 
+@lru_cache(maxsize=1)
 def connection():
-    return Redis.from_url(os.environ["REDIS_URL"], socket_timeout=5, socket_connect_timeout=5)
+    # Redis manages a thread-safe pool and resets inherited sockets after fork.
+    # Reusing it avoids repeated Docker DNS lookups on every OCR poll.
+    return Redis.from_url(os.environ["REDIS_URL"], socket_timeout=30, socket_connect_timeout=10)
 
 
 def authorized_pdf(parent_id, document_id):
@@ -86,7 +90,7 @@ def recognize_range(parent_id, document_id, start, end, pages, cancelled, notify
                        pages=sorted(pages), cancellation_job_id=parent_id)
         payload["cancellation_key"] = "medibot:ocr:canceled:" + payload["task_id"]
         payload["enqueued_monotonic"] = time.monotonic()
-        timeout = max(5, int(os.getenv("OCR_RANGE_TIMEOUT_SECONDS", str(int(os.getenv("OCR_TIMEOUT_SECONDS", "60"))*len(pages)))))
+        timeout = max(5, int(os.getenv("OCR_RANGE_TIMEOUT_SECONDS", str(int(os.getenv("OCR_TIMEOUT_SECONDS", "120"))*len(pages)))))
         queue = Queue(os.getenv("OCR_QUEUE_NAME", "ocr"), connection=connection())
         task = queue.enqueue("backend.ocr_worker.extract_range", payload, job_id=payload["task_id"],
                              job_timeout=timeout, retry=Retry(max=1), ttl=timeout * 4,

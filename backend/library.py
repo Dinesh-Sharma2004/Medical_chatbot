@@ -166,9 +166,14 @@ def limits():
                 256,
             ),
             ("total", "DOCUMENT_MAX_TOTAL_STORAGE_MB", "MAX_TOTAL_STORAGE_MB", 4096),
-            ("file", "DOCUMENT_MAX_FILE_SIZE_MB", "MAX_UPLOAD_FILE_MB", 24),
+            ("file", "DOCUMENT_MAX_FILE_SIZE_MB", "MAX_UPLOAD_FILE_MB", 50),
         ]
     }
+
+
+def page_limit():
+    """Zero means no page-count cap; byte and storage quotas still apply."""
+    return max(0, int(os.getenv("DOCUMENT_MAX_PAGES", os.getenv("MAX_PDF_PAGES", os.getenv("RAG_MAX_PDF_PAGES", 0)))))
 
 
 def enforce_limits(conn, owner):

@@ -44,7 +44,7 @@ def enqueue_ingest(job_id: str, pdf_paths: List[str]) -> bool:
             pdf_paths,
             job_id=job_id,
             retry=Retry(max=retries) if retries else None,
-            job_timeout=int(os.getenv("INGEST_JOB_TIMEOUT_SECONDS", "3600")),
+            job_timeout=int(os.getenv("INGEST_JOB_TIMEOUT_SECONDS", "7200")),
             result_ttl=int(os.getenv("INGEST_RESULT_TTL_SECONDS", "86400")),
             failure_ttl=int(os.getenv("INGEST_FAILURE_TTL_SECONDS", "86400")),
         )

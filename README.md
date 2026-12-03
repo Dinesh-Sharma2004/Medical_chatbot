@@ -2,7 +2,9 @@
 
 Medibot is a source-grounded medical study workspace. Students upload lecture PDFs, organize subjects, ask questions with page citations, and generate flashcards, multiple-choice questions and revision outlines. Accounts and PDFs persist. Study chats live in the open app's memory. Choose **Export chat as PDF** to download a copy before refreshing.
 
-An index is available for two hours after a successful commit. Expiry removes its vectors and extracted page text. The original PDF stays in My library and can be re-indexed.
+An index is available for twelve hours after a successful commit. Expiry removes its vectors and extracted page text. The original PDF stays in My library and can be re-indexed.
+
+PDF uploads accept readable, unencrypted PDFs up to **50 MiB (52,428,800 bytes) each**, with no default page-count cap. Batch uploads allow five files, subject to available storage and account quotas. The 12-hour lifetime applies to newly published or re-indexed documents; existing index expiry timestamps are unchanged.
 
 ## Run locally
 
@@ -35,7 +37,7 @@ Medibot combines a medical study interface with explicit document, storage and i
 | Decision | Implemented behavior and reason |
 | --- | --- |
 | Temporary conversations, retained sources | Chats stay in browser memory and export as PDF. Refreshing clears the conversation; accounts, subjects and original PDFs persist. No server-side chat-history feature is provided. Requests still go to the configured model provider; this does not promise provider-side zero retention. |
-| Two-hour index lifecycle | The default 7,200-second lifetime starts at successful publication. Retrieval checks expiry, and maintenance removes expired vectors and extracted text, including OCR sidecars. Source PDFs remain available for re-indexing unless explicitly deleted or an operator enables a separate retention policy. |
+| Twelve-hour index lifecycle | The default 43,200-second lifetime starts at successful publication. Retrieval checks expiry, and maintenance removes expired vectors and extracted text, including OCR sidecars. Source PDFs remain available for re-indexing unless explicitly deleted or an operator enables a separate retention policy. |
 | Storage-aware admission | The frontend displays backend-computed capacity from the mounted filesystems and configured quotas, not a decorative hardcoded capacity. Preflight estimates and transactional reservations account for concurrent uploads; physical free space, headroom and quotas constrain admission. Estimates are not exact final index sizes. |
 | Native extraction before OCR | PDFium, PyMuPDF, PyPDF and Poppler are tried in order. The base Compose stack is native-only. The optional isolated PaddleOCR service handles insufficient native text; API and ingestion images do not install PaddleOCR. |
 | Independent OCR page ranges | Multiple persistent RQ inference workers consume independent ranges from the same PDF. Per-page checkpoints retain successful results across retries. A failed page is recorded separately from blank or unextractable pages, so usable pages can still form a partial index. |
@@ -53,11 +55,13 @@ Enable the optional OCR stack with:
 docker compose -f docker-compose.yml -f docker-compose.local-ocr.yml up -d --build
 ```
 
-The local override defaults to **two persistent small-model workers**, one CPU thread each, 1,100 MiB per container, 10-page ranges, at most eight in-flight ranges, recognition batches of four, 180 DPI and a 12-million-pixel ceiling. These are configurable resource limits, not frontend storage placeholders. Memory admission reserves room for the application and limits model copies. Measure the entire host before increasing concurrency; more workers are not automatically faster.
+The local override defaults to **one persistent small-model worker** on the memory limited local profile, one CPU thread, a 1,400 MiB container limit, 10-page ranges, at most two in-flight ranges and two native extraction ranges when OCR is enabled, recognition batches of four, 180 DPI and a 12-million-pixel ceiling. These are configurable resource limits, not frontend storage placeholders. Memory admission reserves room for the application and limits model copies. Measure the entire host before increasing concurrency; more workers are not automatically faster.
 
 `OCR_WORKER_PROCESSES`, `OCR_WORKER_MEMORY_LIMIT`, `OCR_WORKER_CPUS`, `OCR_CPU_THREADS`, `OCR_MAX_IN_FLIGHT_RANGES`, `OCR_PAGE_RANGE_SIZE`, `OCR_BATCH_SIZE` and `OCR_MODEL_TIER` configure the override. The validated engine is PP-OCRv6-small with ONNX CPU inference. Tiny/medium selection is explicit and is not a validated accuracy or speed improvement. GPU acceleration is not implemented by this profile. `docker-compose.ocr-ec2.yml` is an **unbenchmarked capacity proposal** for an 8 GB / two-vCPU host, not evidence of AWS deployment or throughput.
 
 ### Measured status, not performance promises
+
+A retained 276-page anatomy PDF completed in **185 seconds** with the current memory limited local profile; a prior two-worker run took **873 seconds** after Redis timeouts and worker restarts. Ten pages required OCR, one was recovered, and nine unreadable pages were reported. These are measured local results, not a two-minute guarantee.
 
 The **106-page / under-30-second end-to-end target is unmet**. On the local approximately 3.5 GiB WSL host, a one-worker, three-run baseline with two native pages and 104 scanned pages measured **97.63 seconds median / 106.45 seconds worst**, from completed input storage to validated FAISS publication. A subsequent render-cache/thread-limit run measured **101.40 seconds median / 101.83 seconds worst**. These measurements precede the latest per-page streaming integration and must not be presented as its benchmark.
 

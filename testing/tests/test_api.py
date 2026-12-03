@@ -12,6 +12,9 @@ from unittest.mock import patch
 # Set these before importing the application, independently of developer .env files.
 scratch = tempfile.TemporaryDirectory()
 os.environ.update(
+    INDEX_TTL_SECONDS="43200",
+    DOCUMENT_MAX_FILE_SIZE_MB="50",
+    DOCUMENT_MAX_PAGES="0",
     AUTH_DATABASE_URL="sqlite:///test",
     AUTH_DB_PATH=str(Path(scratch.name, "auth.db")),
     REDIS_URL="",
@@ -130,6 +133,50 @@ class ApiTests(unittest.TestCase):
                 ).status_code,
                 400,
             )
+
+    def test_pdf_upload_size_and_page_limits(self):
+        limit = 50 * 1024**2
+        self.assertEqual(library.limits()["file"], limit)
+        payload = {"files": [{"filename": "Other lecture.PDF", "size_bytes": limit, "pages": 201}]}
+        response = self.client.post("/api/storage/preflight", headers=self.alice, json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        payload["files"][0]["size_bytes"] += 1
+        self.assertEqual(self.client.post("/api/storage/preflight", headers=self.alice, json=payload).status_code, 400)
+        writer = PdfWriter()
+        for _ in range(201):
+            writer.add_blank_page(200, 200)
+        stream = DecodedStreamObject()
+        stream.set_data(b"x" * (25 * 1024**2))
+        writer._add_object(stream)
+        out = io.BytesIO()
+        writer.write(out)
+        blob = out.getvalue()
+        self.assertGreater(len(blob), 24 * 1024**2)
+        with patch.dict(os.environ, DOCUMENT_MAX_PAGES="200"):
+            rejected = self.client.post("/api/upload", headers=self.alice,
+                files={"file": ("Other lecture.PDF", blob, "application/octet-stream")})
+            self.assertEqual(rejected.status_code, 400)
+        accepted = self.client.post("/api/upload", headers=self.alice,
+            files={"file": ("Other lecture.PDF", blob, "application/octet-stream")})
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertTrue(accepted.json()["document_ids"])
+        # Exact streamed-byte boundary, independent of claimed multipart size.
+        import asyncio
+        from fastapi import UploadFile, HTTPException
+        for extra in (0, 1):
+            with tempfile.TemporaryFile() as source:
+                source.write(b"%PDF-1.7\n")
+                source.seek(limit + extra - 1)
+                source.write(b"\n")
+                source.seek(0)
+                upload = UploadFile(source, filename="boundary.pdf")
+                target = str(self.root / f"boundary-{extra}.pdf")
+                if extra:
+                    with self.assertRaises(HTTPException) as error:
+                        asyncio.run(main._save_upload_file(upload, target))
+                    self.assertEqual(error.exception.status_code, 413)
+                else:
+                    self.assertEqual(asyncio.run(main._save_upload_file(upload, target)), limit)
 
     def test_concurrent_duplicate_and_distinct_owners(self):
         with ThreadPoolExecutor(2) as ex:
@@ -312,7 +359,7 @@ class ApiTests(unittest.TestCase):
         doc_id = job["document_ids"][0]
         owner = main.job_store.get_job(job["job_id"])["owner_user_id"]
         info = self.client.get("/api/documents/" + doc_id, headers=self.alice).json()
-        self.assertEqual(info["index_expires_at"] - info["indexed_at"], 7200)
+        self.assertEqual(info["index_expires_at"] - info["indexed_at"], 43200)
         with auth_core._connect() as conn:
             conn.execute("UPDATE documents SET index_expires_at=1")
         with patch.object(

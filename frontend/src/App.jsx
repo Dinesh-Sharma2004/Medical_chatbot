@@ -125,7 +125,7 @@ function Preferences({ user, token, logout }) {
           <h2>Privacy and retention</h2>
           <p>
             Chats clear when you refresh. Export a copy to keep it. Indexes
-            expire after two hours. Original PDFs stay in your library until you
+            expire after twelve hours. Original PDFs stay in your library until you
             delete them.
           </p>
           <p>

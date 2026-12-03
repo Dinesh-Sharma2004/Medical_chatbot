@@ -325,9 +325,7 @@ def validated_files(payload):
             or f.size_bytes > library.limits()["file"]
         ):
             raise HTTPException(400, "Invalid PDF name or file size")
-        if f.pages and f.pages > int(
-            os.getenv("DOCUMENT_MAX_PAGES", os.getenv("MAX_PDF_PAGES", 200))
-        ):
+        if f.pages and library.page_limit() and f.pages > library.page_limit():
             raise HTTPException(400, "PDF exceeds page limit")
         result.append({**f.model_dump(), "filename": _safe_filename(f.filename)})
     return result
@@ -638,11 +636,7 @@ async def _accept_pdfs(files, user, reservation_id):
             if reader.is_encrypted:
                 raise HTTPException(400, "Encrypted PDF")
             pages = len(reader.pages)
-            if (
-                not 0
-                < pages
-                <= int(os.getenv("DOCUMENT_MAX_PAGES", os.getenv("MAX_PDF_PAGES", 200)))
-            ):
+            if pages <= 0 or (library.page_limit() and pages > library.page_limit()):
                 raise HTTPException(400, "PDF is empty or exceeds page limit")
         except HTTPException:
             raise

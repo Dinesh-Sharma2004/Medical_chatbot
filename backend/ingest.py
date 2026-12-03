@@ -59,7 +59,6 @@ CHUNK_SIZE = int(os.getenv("RAG_CHUNK_SIZE", 800))
 CHUNK_OVERLAP = int(os.getenv("RAG_CHUNK_OVERLAP", 120))
 EMBED_BATCH_SIZE = max(1, int(os.getenv("EMBED_BATCH_SIZE", 32)))
 EMBED_MODEL = os.getenv("EMBED_MODEL", "BAAI/bge-small-en-v1.5")
-MAX_PDF_PAGES = int(os.getenv("DOCUMENT_MAX_PAGES",os.getenv("MAX_PDF_PAGES",os.getenv("RAG_MAX_PDF_PAGES",200))))
 RAG_WARMUP_ON_INGEST = os.getenv("RAG_WARMUP_ON_INGEST", "true").lower() in ("1", "true", "yes")
 INGEST_MAX_WORKERS = max(1, int(os.getenv("PDF_EXTRACTION_MAX_WORKERS", os.getenv("INGEST_MAX_WORKERS", 1))))
 INGEST_LOCK_PATH = os.path.join(DB_FAISS_BASE, ".ingest.lock")
@@ -714,7 +713,7 @@ def commit_owned_index(owner, base, staged, fulltext, store, new_ids=(), page_re
                     "UPDATE documents SET indexed_at=?,index_expires_at=?,status='completed' WHERE user_id=? AND id=?",
                     (
                         stamp,
-                        stamp + int(os.getenv("INDEX_TTL_SECONDS", 7200)),
+                        stamp + int(os.getenv("INDEX_TTL_SECONDS", 43200)),
                         owner,
                         doc_id,
                     ),
@@ -816,7 +815,8 @@ def create_vector_store(
         pdf_page_counts = {}
         for pdf_index, path in enumerate(pdf_paths):
             cnt = get_pdf_page_count(path)
-            if cnt <= 0 or cnt > int(os.getenv("MAX_PDF_PAGES", MAX_PDF_PAGES)):
+            from .library import page_limit
+            if cnt <= 0 or (page_limit() and cnt > page_limit()):
                 raise ValueError(f"{os.path.basename(path)}: invalid or excessive page count ({cnt})")
             pdf_page_counts[path] = cnt
             total_pages += cnt
@@ -868,7 +868,7 @@ def create_vector_store(
                     else:
                         progress_cb(last_pct, detail)
 
-        workers = min(range_limit if ocr_enabled else INGEST_MAX_WORKERS, range_limit, len(all_batches))
+        workers = min(max(1, int(os.getenv("OCR_NATIVE_RANGE_WORKERS", "2"))) if ocr_enabled else INGEST_MAX_WORKERS, range_limit, len(all_batches))
         def _process_batch_task(info):
             start, end = info["start_page_idx"], info["end_page_idx"]
             _range_local.reader = readers if workers > 1 else None

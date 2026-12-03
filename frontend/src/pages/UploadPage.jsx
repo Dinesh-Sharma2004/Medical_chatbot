@@ -77,11 +77,8 @@ export default function UploadPage({ token }) {
             ).getPageCount(),
           );
         } catch {
-          throw new Error(
-            "Cannot open " +
-              file.name +
-              ". Choose a readable, unencrypted PDF.",
-          );
+          // Browser parsing estimates page count; server validation is authoritative.
+          pagesByFile.current.delete(file);
         }
         if (globalThis.crypto?.subtle) {
           const digest = new Uint8Array(
@@ -254,7 +251,7 @@ export default function UploadPage({ token }) {
           <input
             type="file"
             multiple
-            accept="application/pdf"
+            accept=".pdf,application/pdf"
             disabled={busy}
             onChange={(e) => {
               inspect(e.target.files);
@@ -290,9 +287,9 @@ export default function UploadPage({ token }) {
                   f.name +
                   " (" +
                   mb(f.size) +
-                  " · " +
-                  pagesByFile.current.get(f) +
-                  " pages)",
+                  (pagesByFile.current.has(f)
+                    ? " · " + pagesByFile.current.get(f) + " pages)"
+                    : "; page count checked on upload)"),
               )
               .join(", ")}
           </p>

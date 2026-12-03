@@ -388,3 +388,26 @@ test("retains an expired PDF and recovers the indexing job after refresh", async
   await expect(page.getByText("Verify low-confidence pages: 12")).toBeVisible();
   await expect(page.getByRole("link", { name: /Study this PDF/ })).toBeVisible();
 });
+
+
+test("server validates PDFs that the browser cannot count", async ({ page }) => {
+  let metadata;
+  await page.route("**/api/storage/preflight", (route) => {
+    metadata = route.request().postDataJSON().files[0];
+    return route.fulfill({ json: { fits: true, available_index_bytes: 1000000,
+      estimated_index_low: 1000, estimated_index_high: 2000, temporary_bytes: 4000,
+      pdf_required: 100, shortfall: 0 } });
+  });
+  await page.route("**/api/storage/prepare-upload", (route) => route.fulfill({
+    json: { reservation_id: "test", expires_at: Date.now() / 1000 + 120 } }));
+  await page.route("**/api/upload/batch", (route) => route.fulfill({
+    status: 400, json: { detail: "Invalid or unreadable PDF" } }));
+  await page.goto("/upload");
+  await page.locator("input[type=file]").setInputFiles({ name: "Different lecture.PDF",
+    mimeType: "application/octet-stream", buffer: Buffer.from("%PDF-1.7\ninvalid") });
+  await expect(page.getByRole("button", { name: "Confirm upload" })).toBeEnabled();
+  expect(metadata.filename).toBe("Different lecture.PDF");
+  expect(metadata.pages).toBeUndefined();
+  await page.getByRole("button", { name: "Confirm upload" }).click();
+  await expect(page.getByText("Invalid or unreadable PDF", { exact: true }).first()).toBeVisible();
+});

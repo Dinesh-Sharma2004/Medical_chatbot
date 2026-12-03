@@ -15,9 +15,9 @@ Compose reads the repository-root .env file. .env.example and .env.production.ex
 | EMBED_MODEL, EMBEDDING_DIMENSIONS | FastEmbed model and its dimension for capacity estimates. Changing an embedding space requires rebuilding indexes. |
 | EMBED_BATCH_SIZE, EMBED_MAX_CONCURRENCY, EMBED_THREADS | Embedding batch size and CPU concurrency |
 | PDF_PAGE_BATCH_SIZE, PDF_MAX_IN_FLIGHT_BATCHES, PDF_EXTRACTION_MAX_WORKERS | Pages per range, outstanding ranges and parallel native readers |
-| INDEX_TTL_SECONDS | Defaults to 7200 seconds from successful publication. Retrieval checks expiry independently of sweep timing. |
+| INDEX_TTL_SECONDS | Defaults to 43200 seconds from successful publication. Retrieval checks expiry independently of sweep timing. |
 | INDEX_AUTO_CLEANUP_ENABLED, INDEX_CLEANUP_INTERVAL_SECONDS | Enable scheduled physical expiry and set sweep frequency, default 300 seconds |
-| DOCUMENT_MAX_FILE_SIZE_MB, DOCUMENT_MAX_COUNT_PER_USER, DOCUMENT_MAX_PAGES, MAX_UPLOAD_FILES | Individual and batch validation limits |
+| DOCUMENT_MAX_FILE_SIZE_MB, DOCUMENT_MAX_COUNT_PER_USER, DOCUMENT_MAX_PAGES, MAX_UPLOAD_FILES | Defaults: 50 MiB per PDF, 50 documents per account, no page cap (`DOCUMENT_MAX_PAGES=0`), five files per batch. Positive page limits remain supported. |
 | DOCUMENT_STORAGE_QUOTA_MB_PER_USER, DOCUMENT_MAX_TOTAL_STORAGE_MB | Original PDF quotas per user and globally. MAX_TOTAL_STORAGE_MB is a compatible alias. |
 | INDEX_STORAGE_QUOTA_MB_PER_USER, INDEX_STORAGE_GLOBAL_QUOTA_MB | Separate permanent index allowances |
 | STORAGE_RESERVED_HEADROOM_MB | Physical disk capacity withheld for the OS, databases, Docker, logs and other services |
