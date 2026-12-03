@@ -378,6 +378,7 @@ def document_info(doc_id: str, user=Depends(require_user)):
     return {
         **{k: v for k, v in doc.items() if k not in {"path", "user_id"}},
         "skipped_pages": json.loads(doc.get("skipped_pages") or "[]"),
+        "extraction_summary": json.loads(doc.get("extraction_summary") or "{}"),
         "index_status": effective_status(doc),
         "index_size_bytes": doc["storage_bytes"] - doc["size_bytes"],
         "pdf_storage_status": "stored",
@@ -463,8 +464,9 @@ def remove_document_index(doc_id, user, reason, expected_expiry=None):
         old = Path(base, generation)
         if old.exists() and str(old) != rc.collection_index(owner):
             shutil.rmtree(old)
-    for page in Path(base, "fulltext").glob(doc_id + ".pdf__p*.txt"):
-        page.unlink()
+    for suffix in (".txt", ".ocr.json"):
+        for page in Path(base, "fulltext").glob(doc_id + ".pdf__p*" + suffix):
+            page.unlink()
     with auth_core._connect() as conn:
         library.execute(
             conn,
@@ -688,6 +690,7 @@ async def _accept_pdfs(files, user, reservation_id):
                     owner_user_id=owner,
                     document_ids=[d["id"] for d in docs],
                     files=paths,
+                    input_ready_monotonic=time.monotonic(),
                     filenames=names,
                     filename=names[0] if len(names) == 1 else f"{len(names)} PDFs",
                     size_bytes=sum(d["size_bytes"] for d in docs),

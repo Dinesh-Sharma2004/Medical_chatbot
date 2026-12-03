@@ -375,9 +375,16 @@ test("retains an expired PDF and recovers the indexing job after refresh", async
   ).toBeVisible();
   status = "completed";
   await page.route("**/api/documents", (route) => route.fulfill({
-    json: { documents: [{ ...doc(), index_expires_at: Date.now() / 1000 + 3600, skipped_pages: [45] }] },
+    json: { documents: [{ ...doc(), index_expires_at: Date.now() / 1000 + 3600, skipped_pages: [45],
+      extraction_summary: { total_pages: 45, native_pages: 2, ocr_attempted_pages: 43, ocr_recovered_pages: 42,
+        blank_pages: [], skipped: [45], low_confidence_pages: [12], warnings: [{page: 12, warnings: ["Uncertain numerical text"]}] }
+    }] },
   }));
   await page.reload();
-  await expect(page.getByRole("status").filter({ hasText: /Skipped pages.*45/ })).toBeVisible();
+  await page.getByText("Skipped pages (1)", {exact: true}).click();
+  await expect(page.getByRole("status").filter({ hasText: /45.*No usable text/ })).toBeVisible();
+  await page.getByText("Page extraction report", {exact: true}).click();
+  await expect(page.getByText(/42 OCR recovered/)).toBeVisible();
+  await expect(page.getByText("Verify low-confidence pages: 12")).toBeVisible();
   await expect(page.getByRole("link", { name: /Study this PDF/ })).toBeVisible();
 });

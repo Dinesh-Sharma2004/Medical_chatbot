@@ -219,7 +219,8 @@ export function DeskHome({ user, go, children }) {
 }
 export function Status({ value }) {
   const labels = {
-    extracting: "Extracting pages", fallback: "Checking embedded text", text_validation: "Validating page text",
+    extracting: "Extracting native text", fallback: "Checking embedded text", text_validation: "Validating page text",
+    waiting_ocr: "Waiting for OCR", ocr_processing: "Reading scanned page", ocr_retry: "Improving scan recognition",
     unextractable: "Unreadable page", chunking: "Preparing chunks", validating: "Validating index",
     embedding: "Generating embeddings",
     saving: "Building index",

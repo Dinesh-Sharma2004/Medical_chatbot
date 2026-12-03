@@ -38,6 +38,7 @@ def initialize(conn):
     )
     for name, kind in [
         ("skipped_pages", "TEXT"),
+        ("extraction_summary", "TEXT"),
         ("indexed_at", "BIGINT"),
         ("index_expires_at", "BIGINT"),
         ("temp_reserved", "BIGINT NOT NULL DEFAULT 0"),
@@ -59,17 +60,18 @@ def initialize(conn):
 def list_docs(owner):
     with db._connect() as conn:
         return [
-            dict(r, skipped_pages=json.loads(r["skipped_pages"] or "[]"))
+            dict(r, skipped_pages=json.loads(r["skipped_pages"] or "[]"),
+                 extraction_summary=json.loads(r["extraction_summary"] or "{}"))
             for r in execute(
                 conn,
-                """SELECT id,filename,size_bytes,status,job_id,created_at,pages,collection_id,sha256,storage_bytes,reserved_bytes,chunks,embeddings,indexed_at,index_expires_at,temp_reserved,skipped_pages
+                """SELECT id,filename,size_bytes,status,job_id,created_at,pages,collection_id,sha256,storage_bytes,reserved_bytes,chunks,embeddings,indexed_at,index_expires_at,temp_reserved,skipped_pages,extraction_summary
             FROM documents WHERE user_id=? ORDER BY created_at DESC,id""",
                 (owner,),
             )
         ]
 
 
-def update_status(job_id, status, skipped_by_doc=None):
+def update_status(job_id, status, skipped_by_doc=None, reports_by_doc=None):
     with db._connect() as conn:
         execute(
             conn,
@@ -79,6 +81,9 @@ def update_status(job_id, status, skipped_by_doc=None):
         for doc_id, pages in (skipped_by_doc or {}).items():
             execute(conn, "UPDATE documents SET skipped_pages=? WHERE job_id=? AND id=?",
                     (json.dumps(pages), job_id, doc_id))
+        for doc_id, report in (reports_by_doc or {}).items():
+            execute(conn, "UPDATE documents SET extraction_summary=? WHERE job_id=? AND id=?",
+                    (json.dumps(report), job_id, doc_id))
 
 
 def reserve(owner, job_id, docs, now, reservation_id=None):

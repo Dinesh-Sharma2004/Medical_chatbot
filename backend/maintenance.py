@@ -90,6 +90,8 @@ def reconcile(owner, mode="audit", now=None):
         for group, known, suffix in [
             (upload_root, originals, ".pdf"),
             (root / "fulltext", refs, ".txt"),
+            (root / "fulltext", {p.name for p in (root / "fulltext").glob("*.ocr.json")
+                                if p.name.split(".pdf__p",1)[0] in entries}, ".ocr.json"),
         ]:
             candidates.extend(
                 (p, group, "orphan")

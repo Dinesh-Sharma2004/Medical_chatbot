@@ -1,0 +1,1 @@
+{"success": true, "elapsed_seconds": 34.213492655999744, "ingestion_verification_seconds": 20.907884614000068, "cancellation_during_ocr": true, "native_pages": 2, "ocr_recovered_pages": 1, "blank_pages": 1, "chunks": 2, "vectors": 3, "skipped_page_count": 1, "ocr_ms": 1378, "queue_wait_ms": 11, "citations_fulltext_filtering_isolation": true}

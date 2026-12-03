@@ -44,3 +44,7 @@ For explicit CPU reranking install a compatible CPU-only PyTorch build plus back
 ## Native PDF ingestion
 
 For the two-vCPU, 8 GB host, start with one RQ worker, one admitted job, one extraction worker and one concurrent embedding batch. The example environments set these limits. Keep the mounted data and index volumes and the existing PostgreSQL credentials when rebuilding. The worker tries PDFium, PyMuPDF, PyPDF and Poppler in that order. Unreadable nonblank pages are skipped and listed by original page number. Files with readable pages are indexed. A file with no usable text remains available for download and has no new index. Existing completed indexes remain available.
+
+## Optional parallel PaddleOCR
+
+The base stack remains native-only. Merge `docker-compose.local-ocr.yml` to enable the isolated persistent OCR workers. See [the README](../README.md#ocr-configuration-and-operating-limits) for current settings and [Parallel OCR](PARALLEL_OCR.md) for measured limits and validation commands.

@@ -94,6 +94,8 @@ def _execute(job_id, pdf_paths):
                 detail = f"Indexed successfully. Extracted {result['extracted_pages']} of {result['total_pages']} pages."
             detail += f" Skipped pages: {omitted}."
         if result:
+            if result.get("failed_pages"):
+                detail += f" {result['failed_pages']} pages had extraction errors; review the page report."
             empty = [r["filename"] for r in result.get("file_outcomes", []) if not r["extracted_pages"]]
             if empty:
                 detail += " No usable text in " + ", ".join(empty) + "."
@@ -107,6 +109,8 @@ def _execute(job_id, pdf_paths):
             "completed_at": int(time.time()),
         }
         changes["worker_seconds"] = round(time.monotonic()-started,3)
+        if result.get("published_monotonic") and job.get("input_ready_monotonic"):
+            changes["input_ready_to_publication_seconds"] = result["published_monotonic"]-job["input_ready_monotonic"]
         if os.name=="posix":
             import resource
             changes["peak_worker_mib"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,1)
@@ -115,7 +119,8 @@ def _execute(job_id, pdf_paths):
                 status = "canceled"
             skipped = {doc_id: report["skipped"] for doc_id, report in
                        zip(job["document_ids"], result.get("file_outcomes", []))}
-            library.update_status(job_id, status, skipped)
+            reports = dict(zip(job["document_ids"], result.get("file_outcomes", [])))
+            library.update_status(job_id, status, skipped, reports)
         job_store.put_job(job_id, changes, expected={"processing", "committing"})
         return bool(result)
     except Exception:

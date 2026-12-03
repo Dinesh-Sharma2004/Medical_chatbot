@@ -12,11 +12,64 @@ from langchain_core.documents import Document
 from pypdf import PdfReader, PdfWriter
 
 from backend import ingest
-from backend.batch_pipeline import NativeReaders, ordered_window
+from backend.batch_pipeline import NativeReaders, ordered_window, streamed_ordered_window
 from testing.compose_smoke import text_pdf, scan_pdf
 
 
 class ParallelPipelineTests(unittest.TestCase):
+    def test_pages_stream_before_range_completion_but_keep_global_order(self):
+        release = threading.Event()
+        second_finished = threading.Event()
+        def task(info):
+            if info["index"] == 0:
+                info["emit_page"]([0])
+                self.assertTrue(release.wait(5))
+                info["emit_page"]([1])
+            else:
+                info["emit_page"]([2])
+                second_finished.set()
+            return info,[],[],{}
+        with ThreadPoolExecutor(2) as pool:
+            results = streamed_ordered_window(pool,task,[{"index":0},{"index":1}],2,lambda:None)
+            first = next(results)
+            self.assertEqual(first[1],[0])
+            self.assertIsNone(first[3])
+            self.assertTrue(second_finished.wait(5))
+            release.set()
+            remaining = list(results)
+        self.assertEqual([n for item in [first]+remaining for n in item[1]],[0,1,2])
+        self.assertEqual(sum(item[3] is not None for item in remaining),2)
+
+    def test_closing_stream_releases_blocked_producers(self):
+        done = [threading.Event(),threading.Event()]
+        def task(info):
+            try:
+                for n in range(20):
+                    info["emit_page"]([n])
+            finally:
+                done[info["index"]].set()
+            return info,[],[],{}
+        with ThreadPoolExecutor(2) as pool:
+            results = streamed_ordered_window(pool,task,[{"index":0},{"index":1}],2,lambda:None)
+            next(results)
+            results.close()
+            self.assertTrue(all(event.wait(5) for event in done))
+
+    def test_embedding_failure_closes_its_stream(self):
+        closed=threading.Event()
+        def documents():
+            try:
+                for i in range(100):
+                    yield Document(page_content="medical text",metadata={"doc_id":str(i)})
+            finally:
+                closed.set()
+        class InvalidModel:
+            def embed_documents(self,texts):
+                return [[float("nan")] for _ in texts]
+        with self.assertRaises(ValueError):
+            ingest._embed_documents_parallel(documents(),InvalidModel(),None,None)
+        self.assertTrue(closed.is_set())
+
     def test_isolated_readers_return_equivalent_pages_and_close(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/"native.pdf"

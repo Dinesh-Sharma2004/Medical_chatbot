@@ -1,0 +1,1 @@
+{"retry": true, "task_timeout": true, "cancellation": true, "worker_crash_recovery": true}

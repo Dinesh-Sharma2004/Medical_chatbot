@@ -1,0 +1,51 @@
+# Local WSL profile; merge with docker-compose.yml. No production settings changed.
+services:
+  worker:
+    environment:
+      OCR_ENABLED: "true"
+      OCR_QUEUE_NAME: ocr
+      OCR_MAX_IN_FLIGHT_RANGES: "${OCR_MAX_IN_FLIGHT_RANGES:-8}"
+      OCR_PAGE_RANGE_SIZE: "${OCR_PAGE_RANGE_SIZE:-10}"
+      OCR_TIMEOUT_SECONDS: "60"
+    depends_on:
+      ocr:
+        condition: service_healthy
+  ocr:
+    image: medibot-ocr:local
+    build:
+      context: .
+      dockerfile: docker/ocr.Dockerfile
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      OCR_QUEUE_NAME: ocr
+      OCR_CPU_THREADS: "${OCR_CPU_THREADS:-1}"
+      OCR_WORKER_PROCESSES: "${OCR_WORKER_PROCESSES:-2}"
+      OCR_MEMORY_BUDGET_MB: "${OCR_MEMORY_BUDGET_MB:-0}"
+      OCR_APP_MEMORY_RESERVE_MIB: "1200"
+      OCR_BATCH_SIZE: "${OCR_BATCH_SIZE:-4}"
+      OCR_RENDER_DPI: "180"
+      OCR_MAX_PIXELS: "12000000"
+      OCR_TIMEOUT_SECONDS: "60"
+      OCR_MODEL_TIER: ${OCR_MODEL_TIER:-small}
+      OCR_INFERENCE_BACKEND: onnx
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+    volumes:
+      - app-data:/app/backend/data:ro
+      - ocr-model-cache:/models
+    mem_limit: ${OCR_WORKER_MEMORY_LIMIT:-1100m}
+    cpus: ${OCR_WORKER_CPUS:-1}
+    deploy:
+      replicas: ${OCR_WORKER_PROCESSES:-2}
+    restart: unless-stopped
+    stop_grace_period: 70s
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; from rq import Worker; from backend.ocr_queue import connection; p=Path('/tmp/ocr-worker-name'); raise SystemExit(not (p.exists() and any(w.name == p.read_text() for w in Worker.all(connection=connection()))))"]
+      interval: 30s
+      timeout: 10s
+      start_period: 180s
+    networks: [medibot]
+volumes:
+  ocr-model-cache:

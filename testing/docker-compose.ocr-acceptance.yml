@@ -1,0 +1,12 @@
+services:
+  worker:
+    environment:
+      OCR_QUEUE_NAME: ocr-acceptance
+  ocr:
+    command: ["python", "/testing/ocr_parallel_worker.py"]
+    environment:
+      PYTHONPATH: /app:/testing
+      OCR_QUEUE_NAME: ocr-acceptance
+      OCR_ACCEPTANCE_FAULTS: ${OCR_ACCEPTANCE_FAULTS:-false}
+    volumes:
+      - ./testing:/testing:ro

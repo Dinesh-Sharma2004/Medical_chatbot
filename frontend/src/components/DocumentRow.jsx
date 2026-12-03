@@ -51,8 +51,16 @@ export default function DocumentRow({
         )}
       </details>
       {!!d.skipped_pages?.length && (
-        <p role="status"><strong>Skipped pages</strong> · {d.skipped_pages.join(", ")}. These pages had no readable embedded text and were excluded from the index.</p>
+        <details><summary>Skipped pages ({d.skipped_pages.length})</summary><p role="status">{d.skipped_pages.join(", ")}. No usable text was recovered for these pages; they are excluded from the index.</p></details>
       )}
+      {d.extraction_summary?.total_pages > 0 && <details>
+        <summary>Page extraction report</summary>
+        <p>{d.extraction_summary.total_pages} total · {d.extraction_summary.native_pages} native · {d.extraction_summary.ocr_attempted_pages} OCR attempted · {d.extraction_summary.ocr_recovered_pages} OCR recovered · {d.extraction_summary.blank_pages.length} blank · {d.extraction_summary.skipped.length} skipped</p>
+        {!!d.extraction_summary.low_confidence_pages?.length && <p>Verify low-confidence pages: {d.extraction_summary.low_confidence_pages.join(", ")}</p>}
+        {!!d.extraction_summary.error_pages?.length && <p role="alert">Extraction errors on pages {d.extraction_summary.error_pages.join(", ")}. Successfully recovered pages remain indexed.</p>}
+        {!!d.extraction_summary.ocr_ranges?.length && <p>{d.extraction_summary.ocr_ranges.length} OCR ranges: {d.extraction_summary.ocr_ranges.map(r => `${r.range_start ?? "?"}–${r.range_end ?? "?"} ${r.state.replaceAll("_", " ")}`).join("; ")}</p>}
+        {d.extraction_summary.warnings?.map(w => <p key={w.page}>Page {w.page}: {w.warnings.join(" ")}</p>)}
+      </details>}
       {batchFinished && d.status === "error" && <p role="status">No usable text was found in this PDF.</p>}
       {job && !batchFinished && (
         <p role="status">
@@ -70,6 +78,7 @@ export default function DocumentRow({
       {!batchFinished && jobs[d.job_id]?.total_pages > 0 && <small>
         {job.processed_pages || 0} / {job.total_pages} pages checked ·{" "}
         {job.extracted_pages != null && <>{job.extracted_pages} extracted · {job.blank_pages} blank · {job.skipped_page_count} skipped · </>}
+        {job.ocr_attempted_pages != null && <>{job.native_pages} native · {job.ocr_attempted_pages} OCR attempted · {job.ocr_recovered_pages} OCR recovered · {job.low_confidence_pages} low confidence · </>}
         {jobs[d.job_id].processed_chunks || 0} chunks ·{" "}
         {jobs[d.job_id].embedded_chunks || 0} embeddings
       </small>}

@@ -1,0 +1,14 @@
+# Capacity profile only; not deployed or benchmarked. Merge after local-ocr.yml.
+services:
+  worker:
+    environment:
+      OCR_MAX_IN_FLIGHT_RANGES: "4"
+      OCR_PAGE_RANGE_SIZE: "10"
+  ocr:
+    mem_limit: 2200m
+    cpus: 0.75
+    environment:
+      OCR_WORKER_PROCESSES: "2"
+      OCR_APP_MEMORY_RESERVE_MIB: "2048"
+    deploy:
+      replicas: 2

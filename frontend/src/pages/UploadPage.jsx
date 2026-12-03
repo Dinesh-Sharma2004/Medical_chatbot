@@ -265,7 +265,7 @@ export default function UploadPage({ token }) {
         <p>
           {busy
             ? "Checking your selection…"
-            : "Or drop PDFs here. Use PDFs with selectable text. Image-only pages cannot be indexed."}
+            : "Or drop PDFs here. Selectable text is read first; scanned pages use OCR when the OCR worker is enabled. Review page warnings after indexing."}
         </p>
         {transfer !== null && (
           <div className="row">

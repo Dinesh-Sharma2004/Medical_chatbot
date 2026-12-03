@@ -9,7 +9,7 @@ import logging
 import subprocess
 import unicodedata
 from itertools import islice
-from .batch_pipeline import NativeReaders, ordered_window
+from .batch_pipeline import NativeReaders, ordered_window, streamed_ordered_window
 from contextlib import ExitStack
 import tempfile
 import threading
@@ -387,11 +387,13 @@ def process_pdf_range(
         native = pdfium_pdf_range(pdf_path, start_page_idx, end_page_idx, cancel_event)
     primary = {d.metadata["page"]: d.page_content for d in native}
     docs = []
+    pending_ocr = []
     if page_outcomes is None:
         page_outcomes = {"blank": [], "skipped": []}
     notify = getattr(_range_local, "notify", None)
     with ExitStack() as resources:
         secondary = None
+        poppler_pages = None
         for page in range(start_page_idx, end_page_idx):
             number = page + 1
             best_score = (False, 0)
@@ -417,10 +419,18 @@ def process_pdf_range(
                             secondary = PdfReader(resources.enter_context(open(pdf_path, "rb")))
                         text = secondary.pages[page].extract_text() or ""
                     else:
-                        command = ["pdftotext", "-layout", "-enc", "UTF-8", "-f", str(number),
-                                   "-l", str(number), os.path.abspath(pdf_path), "-"]
-                        text = subprocess.run(command, capture_output=True, check=True, timeout=20,
-                                              encoding="utf-8").stdout
+                        if poppler_pages is None:
+                            ranged = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", "-f", str(start_page_idx+1),
+                                "-l", str(end_page_idx), os.path.abspath(pdf_path), "-"], capture_output=True, check=True,
+                                timeout=20, encoding="utf-8").stdout.split("\f")
+                            poppler_pages = ranged[:-1] if len(ranged) == end_page_idx-start_page_idx+1 and not ranged[-1].strip() else []
+                        if poppler_pages:
+                            text = poppler_pages[page-start_page_idx]
+                        else:
+                            command = ["pdftotext", "-layout", "-enc", "UTF-8", "-f", str(number),
+                                       "-l", str(number), os.path.abspath(pdf_path), "-"]
+                            text = subprocess.run(command, capture_output=True, check=True, timeout=20,
+                                                  encoding="utf-8").stdout
                 except (MemoryError, OSError, ImportError, subprocess.TimeoutExpired, IngestCancelled):
                     raise
                 except subprocess.CalledProcessError as exc:
@@ -437,33 +447,93 @@ def process_pdf_range(
                     best, best_score, selected = text, score, engine
                 if score[0]:
                     break
+            ocr_enabled = os.getenv("OCR_ENABLED", "false").lower() == "true"
+            if ocr_enabled and not best_score[0] and not blank:
+                pending_ocr.append(number)
+                continue
             if selected:
                 docs.append(Document(page_content=best, metadata={"source": pdf_path, "filename": filename,
-                    "page": page, "page_label": number, "extraction_method": selected}))
+                    "page": page, "page_label": number, "extraction_method": selected, "page_outcome": "native_extracted"}))
                 logging.info("Page %d of %s: %s", number, filename, selected)
             elif blank:
                 page_outcomes["blank"].append(number)
             else:
                 page_outcomes["skipped"].append(number)
-                page_outcomes["reason"] = SKIP_REASON
+                page_outcomes["reason"] = "No readable text after native extraction and OCR" if ocr_enabled else SKIP_REASON
                 logging.warning("%s: skipped page %d: %s", page_outcomes.get("filename", filename), number, SKIP_REASON)
                 if notify:
                     notify("unextractable", f"No readable embedded text on page {number}")
-    _write_range_fulltext(docs, pdf_path, filename, fulltext_dir, cancel_event)
+    emit = getattr(_range_local,"emit_page",None)
+    splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE,chunk_overlap=CHUNK_OVERLAP,
+                                             separators=["\n\n","\n","."," ",""])
+    streamed_chunks = []
+    cursor = start_page_idx+1
+    received = set()
+    def flush_ready():
+        nonlocal cursor
+        if not emit:
+            return
+        by_page = {d.metadata["page_label"]:d for d in docs}
+        omitted = set(page_outcomes["blank"]+page_outcomes["skipped"]+page_outcomes.get("errors",[]))
+        while cursor <= end_page_idx and (cursor in by_page or cursor in omitted):
+            _raise_if_cancelled(cancel_event)
+            if cursor in by_page:
+                document = by_page[cursor]
+                _write_range_fulltext([document],pdf_path,filename,fulltext_dir,cancel_event)
+                chunks = splitter.split_documents([document])
+                streamed_chunks.extend(chunks)
+                emit(chunks)
+            cursor += 1
+    def receive(page_result):
+        number = page_result["page_number"]
+        if number in received:
+            return
+        received.add(number)
+        if page_result["success"]:
+            docs.append(Document(page_content=page_result["text"],metadata={
+                "source":pdf_path,"filename":filename,"page":number-1,"page_label":number,
+                "extraction_method":"paddleocr","ocr_confidence":page_result["confidence"],
+                "ocr_warnings":page_result["warnings"],"ocr_model_tier":page_result["model_tier"],
+                "page_outcome":page_result["outcome"]}))
+        elif page_result["outcome"] == "extraction_error":
+            page_outcomes.setdefault("errors",[]).append(number)
+        else:
+            page_outcomes["skipped"].append(number)
+            page_outcomes["reason"] = "No readable text after native extraction and OCR"
+        flush_ready()
+    flush_ready()
+    if pending_ocr:
+        from .ocr_queue import recognize_range
+        parent_id = getattr(_range_local,"parent_id",None)
+        if not parent_id:
+            raise RuntimeError("OCR requires an owned background ingestion job")
+        result = recognize_range(parent_id,os.path.splitext(filename)[0],start_page_idx+1,end_page_idx,
+                                 pending_ocr,cancel_event,notify,on_page=receive if emit else None)
+        page_outcomes["range"] = {k:v for k,v in result.items() if k != "pages"}
+        page_outcomes["ocr"] = result["pages"]
+        for page_result in result["pages"]:
+            receive(page_result)
+    docs.sort(key=lambda d:d.metadata["page_label"])
+    accounted = ([d.metadata["page_label"] for d in docs] + page_outcomes["blank"] +
+                 page_outcomes["skipped"] + page_outcomes.get("errors", []))
+    if len(accounted) != end_page_idx-start_page_idx or set(accounted) != set(range(start_page_idx+1,end_page_idx+1)):
+        raise ValueError("PDF range contains duplicate or missing page outcomes")
+    if not emit:
+        _write_range_fulltext(docs, pdf_path, filename, fulltext_dir, cancel_event)
+    if page_outcomes.get("ocr"):
+        target = fulltext_dir or FULLTEXT_DIR
+        for result in page_outcomes["ocr"]:
+            with open(os.path.join(target, f"{_safe_key(filename)}__p{result['page_number']}.ocr.json"), "w", encoding="utf8") as stream:
+                json.dump(result, stream, ensure_ascii=False)
 
     if not docs:
         logging.info("[INGEST] No usable text from %s (range %d-%d), skipping.", filename, start_page_idx + 1, end_page_idx)
         return []
 
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=CHUNK_SIZE,
-        chunk_overlap=CHUNK_OVERLAP,
-        separators=["\n\n", "\n", ".", " ", ""],
-    )
 
     try:
         _raise_if_cancelled(cancel_event)
-        chunks = splitter.split_documents(docs)
+        chunks = streamed_chunks if emit else splitter.split_documents(docs)
         logging.info("[INGEST] → %d chunks from %s (range %d-%d)", len(chunks), filename, start_page_idx + 1, end_page_idx)
         for c in chunks:
             if not isinstance(c.metadata, dict):
@@ -514,31 +584,40 @@ def _embed_documents_parallel(
     def embed(batch):
         check()
         texts = [d.page_content for d in batch]
+        started = time.monotonic()
         vectors = np.asarray(embeddings.embed_documents(texts), dtype=np.float32)
+        elapsed = time.monotonic()-started
         if (vectors.ndim != 2 or vectors.shape[0] != len(batch) or not vectors.shape[1]
                 or not np.isfinite(vectors).all()):
             raise ValueError("Invalid vector count, dimensions or numerical values")
-        return batch, vectors
+        return batch, vectors, elapsed
 
     store = None
     width = None
     embedded = 0
     batches = _batch_iterable(docs, EMBEDDING_BATCH_SIZE)
-    with ThreadPoolExecutor(max_workers=MAX_EMBEDDING_CONCURRENCY) as pool:
-        for batch, matrix in ordered_window(pool,embed,batches,MAX_EMBEDDING_CONCURRENCY,check):
-            if width is not None and matrix.shape[1] != width:
-                raise ValueError("Embedding dimension changed between batches")
-            width = matrix.shape[1]
-            ids = [d.metadata["doc_id"] for d in batch]
-            pairs = list(zip((d.page_content for d in batch), matrix))
-            metadatas = [d.metadata for d in batch]
-            if store is None:
-                store = FAISS.from_embeddings(pairs,embeddings,metadatas=metadatas,ids=ids)
-            else:
-                store.add_embeddings(pairs,metadatas=metadatas,ids=ids)
-            embedded += len(batch)
-            if progress_cb:
-                progress_cb(embedded)
+    try:
+        with ThreadPoolExecutor(max_workers=MAX_EMBEDDING_CONCURRENCY) as pool:
+            for batch, matrix, elapsed in ordered_window(pool,embed,batches,MAX_EMBEDDING_CONCURRENCY,check):
+                if progress_cb:
+                    progress_cb.embedding_seconds = getattr(progress_cb,"embedding_seconds",0)+elapsed
+                if width is not None and matrix.shape[1] != width:
+                    raise ValueError("Embedding dimension changed between batches")
+                width = matrix.shape[1]
+                ids = [d.metadata["doc_id"] for d in batch]
+                pairs = list(zip((d.page_content for d in batch), matrix))
+                metadatas = [d.metadata for d in batch]
+                if store is None:
+                    store = FAISS.from_embeddings(pairs,embeddings,metadatas=metadatas,ids=ids)
+                else:
+                    store.add_embeddings(pairs,metadatas=metadatas,ids=ids)
+                embedded += len(batch)
+                if progress_cb:
+                    progress_cb(embedded)
+    finally:
+        close = getattr(docs,"close",None)
+        if close:
+            close()
     if store is None:
         raise ValueError("No chunks produced from the supplied PDFs")
     return store
@@ -601,6 +680,8 @@ def commit_owned_index(owner, base, staged, fulltext, store, new_ids=(), page_re
                     os.path.getsize(os.path.join(fulltext, p + ".txt"))
                     for p in entry["pages"]
                 )
+                from pathlib import Path
+                text_bytes += sum(p.stat().st_size for p in Path(fulltext).glob(doc_id + ".pdf__p*.ocr.json"))
                 extra = share + text_bytes
                 changed = library.execute(
                     conn,
@@ -617,8 +698,8 @@ def commit_owned_index(owner, base, staged, fulltext, store, new_ids=(), page_re
                     (owner, doc_id),
                 )
             for doc_id, report in (page_reports or {}).items():
-                library.execute(conn, "UPDATE documents SET skipped_pages=? WHERE user_id=? AND id=?",
-                                (json.dumps(report["skipped"]), owner, doc_id))
+                library.execute(conn, "UPDATE documents SET skipped_pages=?,extraction_summary=? WHERE user_id=? AND id=?",
+                                (json.dumps(report["skipped"]), json.dumps(report), owner, doc_id))
                 if doc_id not in new_ids:
                     library.execute(conn, """UPDATE documents SET status='error',reserved_bytes=0,temp_reserved=0
                                     WHERE user_id=? AND id=?""", (owner, doc_id))
@@ -728,6 +809,9 @@ def create_vector_store(
         # Build global batch schedule across all PDFs
         all_batches = []
         total_pages = 0
+        ocr_enabled = os.getenv("OCR_ENABLED", "false").lower() == "true"
+        range_size = max(1,int(os.getenv("OCR_PAGE_RANGE_SIZE", os.getenv("OCR_RANGE_SIZE", "10")))) if ocr_enabled else PAGE_BATCH_SIZE
+        range_limit = max(1,int(os.getenv("OCR_MAX_IN_FLIGHT_RANGES", "2"))) if ocr_enabled else MAX_CONCURRENT_BATCHES
         
         pdf_page_counts = {}
         for pdf_index, path in enumerate(pdf_paths):
@@ -738,10 +822,10 @@ def create_vector_store(
             total_pages += cnt
             
             # Slice into batches
-            num_batches = (cnt + PAGE_BATCH_SIZE - 1) // PAGE_BATCH_SIZE
+            num_batches = (cnt + range_size - 1) // range_size
             for b_idx in range(num_batches):
-                start_page = b_idx * PAGE_BATCH_SIZE
-                end_page = min(start_page + PAGE_BATCH_SIZE, cnt)
+                start_page = b_idx * range_size
+                end_page = min(start_page + range_size, cnt)
                 all_batches.append({
                     "pdf_index": pdf_index,
                     "pdf_path": path,
@@ -767,7 +851,8 @@ def create_vector_store(
         indexed_chunks = 0
         embedded_chunks = 0
         failed_batches = []
-        counters = dict(native_pages=0, extracted_pages=0, blank_pages=0, skipped_page_count=0, failed_pages=0)
+        counters = dict(native_pages=0, ocr_attempted_pages=0, ocr_recovered_pages=0, low_confidence_pages=0,
+                        extracted_pages=0, blank_pages=0, skipped_page_count=0, failed_pages=0)
         clock_lock = threading.Lock()
         last_pct = 10
 
@@ -783,17 +868,23 @@ def create_vector_store(
                     else:
                         progress_cb(last_pct, detail)
 
-        workers = min(INGEST_MAX_WORKERS, MAX_CONCURRENT_BATCHES, len(all_batches))
+        workers = min(range_limit if ocr_enabled else INGEST_MAX_WORKERS, range_limit, len(all_batches))
         def _process_batch_task(info):
             start, end = info["start_page_idx"], info["end_page_idx"]
             _range_local.reader = readers if workers > 1 else None
+            _range_local.parent_id = job_id
+            _range_local.emit_page = info.get("emit_page")
+            class BatchCancel:
+                def is_set(self):
+                    return (cancel_event is not None and cancel_event.is_set()) or info.get("stream_canceled",lambda:False)()
+            batch_cancel = BatchCancel()
             _range_local.notify = lambda stage, detail: report(stage, detail, last_pct)
             try:
                 _raise_if_cancelled(cancel_event)
                 report("extracting", f"Extracting native text from pages {start+1}–{end}", last_pct)
                 outcomes = {"blank": [], "skipped": [], "filename": documents.get(info["pdf_path"], info["filename"])}
                 chunks = process_pdf(pdf_path=info["pdf_path"],start_page_idx=start,end_page_idx=end,
-                                     cancel_event=cancel_event,fulltext_dir=staged_fulltext_dir,page_outcomes=outcomes)
+                                     cancel_event=batch_cancel,fulltext_dir=staged_fulltext_dir,page_outcomes=outcomes)
                 report("text_validation", f"Validated pages {start+1}–{end}", last_pct)
                 extracted = sorted({c.metadata.get("page_label") or int(c.metadata.get("page", 0)) + 1 for c in chunks})
                 return info, chunks, extracted, outcomes
@@ -802,7 +893,7 @@ def create_vector_store(
             except Exception as exc:
                 raise ValueError(f'{info["filename"]}, pages {start+1}-{end}: {exc}') from exc
             finally:
-                _range_local.reader = _range_local.notify = None
+                _range_local.reader = _range_local.notify = _range_local.parent_id = _range_local.emit_page = None
 
         page_offsets = {}
         def _prepare_doc(c: Document, seq: int):
@@ -845,7 +936,9 @@ def create_vector_store(
             return seq, Document(page_content=snippet if snippet else " ", metadata=idx_meta)
 
         reports = [{"filename": documents.get(p, os.path.basename(p)), "total_pages": pdf_page_counts[p],
-                    "extracted_pages": 0, "blank_pages": [], "skipped": []} for p in pdf_paths]
+                    "extracted_pages": 0, "native_pages": 0, "ocr_attempted_pages": 0,
+                    "ocr_recovered_pages": 0, "low_confidence_pages": [], "warnings": [],
+                    "blank_pages": [], "skipped": [], "error_pages": [], "ocr_ranges": []} for p in pdf_paths]
         def result_metadata():
             return dict(file_outcomes=reports, skipped_pages=[
                 {"filename": r["filename"], "pages": r["skipped"], "reason": r["reason"]}
@@ -855,27 +948,48 @@ def create_vector_store(
         def prepared_chunks():
             nonlocal processed_pages, indexed_chunks
             check = lambda: _raise_if_cancelled(cancel_event)
-            for info, chunks, extracted, outcomes in ordered_window(pool, _process_batch_task, all_batches, MAX_CONCURRENT_BATCHES, check):
-                index = info["pdf_index"]
-                record = reports[index]
-                record["skipped"].extend(outcomes["skipped"])
-                if outcomes["skipped"]:
-                    record["reason"] = outcomes["reason"]
-                record["blank_pages"].extend(outcomes["blank"])
-                record["extracted_pages"] += len(extracted)
-                count = info["end_page_idx"] - info["start_page_idx"]
-                counters["blank_pages"] += len(outcomes["blank"])
-                counters["skipped_page_count"] += len(outcomes["skipped"])
-                counters["native_pages"] += len(extracted)
-                counters["extracted_pages"] += len(extracted)
-                processed_pages += count
-                report("chunking",f"Checked {processed_pages} / {total_pages} pages",10+int(60*processed_pages/total_pages))
-                for chunk in chunks:
-                    seen_docs.add(index)
-                    chunk.metadata.update(pdf_index=index,batch_index=info["batch_idx"])
-                    _, prepared = _prepare_doc(chunk,indexed_chunks)
-                    indexed_chunks += 1
-                    yield prepared
+            coordinator = streamed_ordered_window if ocr_enabled else ordered_window
+            results = coordinator(pool, _process_batch_task, all_batches, range_limit, check)
+            try:
+                for info, chunks, extracted, outcomes in results:
+                    index = info["pdf_index"]
+                    if outcomes is not None:
+                        record = reports[index]
+                        record["skipped"].extend(outcomes["skipped"])
+                        record["error_pages"].extend(outcomes.get("errors", []))
+                        if "range" in outcomes:
+                            record["ocr_ranges"].append(outcomes["range"])
+                        if outcomes["skipped"]:
+                            record["reason"] = outcomes["reason"]
+                        record["blank_pages"].extend(outcomes["blank"])
+                        record["extracted_pages"] += len(extracted)
+                        count = info["end_page_idx"] - info["start_page_idx"]
+                        counters["blank_pages"] += len(outcomes["blank"])
+                        counters["skipped_page_count"] += len(outcomes["skipped"])
+                        ocr = outcomes.get("ocr", [])
+                        recovered = sum(r["success"] for r in ocr)
+                        low = [r["page_number"] for r in ocr if r["outcome"] == "low_confidence"]
+                        counters["native_pages"] += len(extracted) - recovered
+                        counters["ocr_attempted_pages"] += len(ocr)
+                        counters["ocr_recovered_pages"] += recovered
+                        counters["low_confidence_pages"] += len(low)
+                        counters["failed_pages"] += sum(r["outcome"] == "extraction_error" for r in ocr)
+                        record["native_pages"] += len(extracted) - recovered
+                        record["ocr_attempted_pages"] += len(ocr)
+                        record["ocr_recovered_pages"] += recovered
+                        record["low_confidence_pages"].extend(low)
+                        record["warnings"].extend({"page":r["page_number"],"warnings":r["warnings"]} for r in ocr if r["warnings"])
+                        counters["extracted_pages"] += len(extracted)
+                        processed_pages += count
+                        report("chunking",f"Checked {processed_pages} / {total_pages} pages",10+int(60*processed_pages/total_pages))
+                    for chunk in chunks:
+                        seen_docs.add(index)
+                        chunk.metadata.update(pdf_index=index,batch_index=info["batch_idx"])
+                        _, prepared = _prepare_doc(chunk,indexed_chunks)
+                        indexed_chunks += 1
+                        yield prepared
+            finally:
+                results.close()
             if not seen_docs:
                 raise ValueError("No usable text was found in the submitted PDFs. Pages are blank or lack readable embedded text.")
 
@@ -885,7 +999,7 @@ def create_vector_store(
             pct = 70 + int(18*n/max(indexed_chunks,1)) if processed_pages==total_pages else last_pct
             report("embedding",f"Generated {n} embeddings",pct)
 
-        with NativeReaders() as readers, ThreadPoolExecutor(max_workers=workers) as pool:
+        with NativeReaders(max_readers=2 if ocr_enabled else None) as readers, ThreadPoolExecutor(max_workers=workers) as pool:
             faiss_store = _embed_documents_parallel(prepared_chunks(),embeddings,embedded,cancel_event)
         if embedded_chunks != indexed_chunks:
             raise ValueError("Incomplete embedding stream")
@@ -894,6 +1008,7 @@ def create_vector_store(
 
         with CrossProcessFileLock(os.path.join(base, ".ingest.lock") if owner else INGEST_LOCK_PATH):
             _raise_if_cancelled(cancel_event)
+            publication_started = time.monotonic()
 
             # Save FAISS
             try:
@@ -1047,6 +1162,9 @@ def create_vector_store(
             logging.info("[INGEST] Ingestion finished successfully.")
             return IngestResult(
                 **counters, **result_metadata(),
+                published_monotonic=time.monotonic(),
+                embedding_seconds=getattr(embedded,"embedding_seconds",0),
+                faiss_publication_seconds=time.monotonic()-publication_started,
                 success=(len(failed_batches) == 0),
                 processed_pages=processed_pages,
                 total_pages=total_pages,
