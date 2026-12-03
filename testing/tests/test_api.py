@@ -352,31 +352,27 @@ class ApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
-    def test_fallback_only_before_first_token(self):
+    def test_chat_does_not_switch_models_or_apply_legacy_style(self):
         self.run_job(self.upload())
         payload = dict(question="Explain it", provider="primary", model="a",
-                       fallback_provider="backup", fallback_model="b")
+                       fallback_provider="backup", fallback_model="b",
+                       study_style="Exam revision")
         for interrupted in (False, True):
             calls = []
             def generate(selection, prompt, stream):
                 calls.append(selection)
-                if selection == ("primary", "a"):
-                    if interrupted:
-                        yield "partial"
-                    raise RuntimeError("simulated interruption")
-                yield "answer"
+                self.assertNotIn("Use this educational format", prompt)
+                if interrupted:
+                    yield "partial"
+                raise RuntimeError("simulated interruption")
 
             with patch.object(main.providers, "select", side_effect=lambda p,m: (p,m)), patch.object(
                 main.providers, "completion", side_effect=generate
             ):
                 response = self.client.post("/api/ask/stream", headers=self.alice, json=payload)
             last = json.loads(response.text.splitlines()[-1])
-            if interrupted:
-                self.assertEqual(last["type"], "error")
-                self.assertEqual(calls, [("primary", "a")])
-            else:
-                self.assertEqual((last["type"], last["provider"], last["model"]), ("done", "backup", "b"))
-                self.assertEqual(calls, [("primary", "a"), ("backup", "b")])
+            self.assertEqual(last["type"], "error")
+            self.assertEqual(calls, [("primary", "a")])
 
     def test_document_subset_cannot_expand_retrieval_scope(self):
         fixtures = [

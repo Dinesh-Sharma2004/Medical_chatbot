@@ -1102,9 +1102,6 @@ async def ask_stream(request: Request, user: Dict[str, Any] = Depends(require_us
         return StreamingResponse(_blocked(), media_type="application/x-ndjson")
 
     selection = providers.select(data.get("provider"), data.get("model"))
-    fallback = None
-    if data.get("fallback_provider") and data.get("fallback_model"):
-        fallback = providers.select(data["fallback_provider"], data["fallback_model"])
     st = rc.status()
     if not st.get("vectorstore"):
 
@@ -1133,21 +1130,6 @@ async def ask_stream(request: Request, user: Dict[str, Any] = Depends(require_us
             rc.build_generation_bundle, question, retrieval_bundle, mode
         )
         prompt = contextual_prompt(generation_bundle["prompt"], turns)
-        style = data.get("study_style", "")
-        if style in {
-            "Simple explanation",
-            "Detailed explanation",
-            "Exam revision",
-            "Clinical scenario",
-            "Compare concepts",
-            "Lecture summary",
-            "Revision notes",
-            "Terminology",
-        }:
-            prompt += (
-                "\nUse this educational format while retaining evidence citations: "
-                + style
-            )
     except Exception:
         logging.exception("Failed to prepare RAG response")
 
@@ -1183,26 +1165,15 @@ async def ask_stream(request: Request, user: Dict[str, Any] = Depends(require_us
 
         def generate_answer():
             try:
-                choices = [selection]
-                if fallback and fallback != selection:
-                    choices.append(fallback)
-                for choice in choices:
-                    emitted = False
-                    try:
-                        for text in providers.completion(choice, prompt, stream=True):
-                            emitted = True
-                            stream_queue.put(json.dumps({
-                                "type": "partial", "text": text, "requestId": request_id,
-                            }) + "\n")
-                        break
-                    except Exception:
-                        if emitted or choice == choices[-1]:
-                            raise
+                for text in providers.completion(selection, prompt, stream=True):
+                    stream_queue.put(json.dumps({
+                        "type": "partial", "text": text, "requestId": request_id,
+                    }) + "\n")
                 stream_queue.put(
                     json.dumps(
                         {
                             "type": "done",
-                            "provider": choice[0], "model": choice[1],
+                            "provider": selection[0], "model": selection[1],
                             "requestId": request_id,
                         }
                     )

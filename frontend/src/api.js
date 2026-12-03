@@ -93,11 +93,11 @@ export async function getCurrentUser(token) {
 }
 
 /* ASK STREAM */
-export async function askStream(question, mode = "basic", { signal, token, requestId, provider, model, study_style, history, document_id, document_ids, collection_id, fallback_provider, fallback_model } = {}) {
+export async function askStream(question, mode = "basic", { signal, token, requestId, provider, model, history, document_id, document_ids, collection_id } = {}) {
   const res = await fetch(ENDPOINTS.ASK_STREAM, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders(token) },
-    body: JSON.stringify({ question, mode, requestId, provider, model, study_style, history, document_id, document_ids, collection_id, fallback_provider, fallback_model }),
+    body: JSON.stringify({ question, mode, requestId, provider, model, history, document_id, document_ids, collection_id }),
     signal,
   });
   if (!res.ok) throw new Error(await res.text());

@@ -69,12 +69,10 @@ export default function ChatPage({ token, history }) {
   );
   const [models, setModels] = useState([]),
     [modelError, setModelError] = useState(""),
-    [chosen, setChosen] = useState(""),
-    [backup, setBackup] = useState("");
+    [chosen, setChosen] = useState("");
   const [input, setInput] = useState(""),
     [draft, setDraft] = useState(null),
-    [mode, setMode] = useState("basic"),
-    [style, setStyle] = useState("");
+    [mode, setMode] = useState("basic");
   const { ask, isLoading, cancel } = useAskStream(token);
   const request = useRef(null),
     bottom = useRef(null);
@@ -106,8 +104,7 @@ export default function ChatPage({ token, history }) {
   const available = models.filter((m) => m.availability === "configured"),
     model = chosen
       ? available.find((m) => modelKey(m) === chosen)
-      : available[0],
-    fallback = available.find((m) => modelKey(m) === backup && m !== model);
+      : available[0];
   const turns = draft || activeChat?.messages || [];
   const transcript = useRef(null),
     following = useRef(true);
@@ -173,11 +170,8 @@ export default function ChatPage({ token, history }) {
       requestId: rid,
       ...selection,
       history: base,
-      study_style: style,
       document_ids: ids,
       collection_id: collection || undefined,
-      fallback_provider: fallback?.provider,
-      fallback_model: fallback?.model_id,
       onChunk: (text, items) => {
         if (request.current === rid)
           setDraft([
@@ -270,46 +264,12 @@ export default function ChatPage({ token, history }) {
           <Link className="library-link" to="/upload">Manage PDFs →</Link>
         </details>
             <details className="options">
-              <summary>Study preferences</summary>
-            <label>
-              Fallback model
-              <select
-                value={fallback ? backup : ""}
-                onChange={(e) => setBackup(e.target.value)}
-              >
-                <option value="">Off</option>
-                {available
-                  .filter((m) => m !== model)
-                  .map((m) => (
-                    <option key={modelKey(m)} value={modelKey(m)}>
-                      {m.display_name}
-                    </option>
-                  ))}
-              </select>
-            </label>
+              <summary>Retrieval settings</summary>
             <label>
               Retrieval
               <select value={mode} onChange={(e) => setMode(e.target.value)}>
                 <option value="basic">Basic</option>
                 <option value="optimized">Optimized</option>
-              </select>
-            </label>
-            <label>
-              Study approach
-              <select value={style} onChange={(e) => setStyle(e.target.value)}>
-                <option value="">Standard</option>
-                {[
-                  "Simple explanation",
-                  "Detailed explanation",
-                  "Exam revision",
-                  "Clinical scenario",
-                  "Compare concepts",
-                  "Lecture summary",
-                  "Revision notes",
-                  "Terminology",
-                ].map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
               </select>
             </label>
             </details>

@@ -333,6 +333,10 @@ test("uses the chosen model and document subset and reveals the cited excerpt", 
   });
   await page.goto("/chat");
   await expect(page.locator(".composer .model-send-controls").getByLabel("Study model")).toBeVisible();
+  await page.getByText("Retrieval settings").click();
+  await expect(page.getByRole("combobox", { name: "Retrieval" })).toBeVisible();
+  await expect(page.getByText("Fallback model")).toHaveCount(0);
+  await expect(page.getByText("Study approach")).toHaveCount(0);
   await page.locator(".source-picker summary").click();
   await page.getByLabel("second.pdf").uncheck();
   await page.getByLabel("Study model").selectOption("groq/second");
@@ -346,6 +350,8 @@ test("uses the chosen model and document subset and reveals the cited excerpt", 
   );
   expect(sent.document_ids).toEqual(["first"]);
   expect(sent.model).toBe("second");
+  expect(sent).not.toHaveProperty("fallback_model");
+  expect(sent).not.toHaveProperty("study_style");
 });
 test("study tools shows planned features without a live generator", async ({ page }) => {
   let requests = 0;

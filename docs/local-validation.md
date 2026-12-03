@@ -22,7 +22,7 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --bu
 docker compose ps
 ```
 
-To restore live generation, replace `GROQ_API_KEYS` in the root `.env`, then run `docker compose -f docker-compose.yml -f docker-compose.production.yml up -d api`. Select a configured model and ask a question about an indexed PDF. The optional fallback is off by default. Selecting a fallback authorizes sending the question and its evidence to that model if the primary fails before producing text.
+To restore live generation, replace `GROQ_API_KEYS` in the root `.env`, then run `docker compose -f docker-compose.yml -f docker-compose.production.yml up -d api`. Select a configured model and ask a question about an indexed PDF. Chat generation uses the selected model.
 
 New conversations live in tab memory. Older installations may have historical records in their former chat table. The [security guide](security.md) covers operator-managed removal. Source PDFs and accounts use persistent volumes. See the [Ubuntu operations guide](../ops/production-guide.md) for host sizing, environment setup and backups. Deployment to AWS and publication to Git were outside this local run.
 
