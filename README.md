@@ -1,6 +1,6 @@
 # Medibot
 
-Medibot is a source-grounded medical study workspace. Students upload lecture PDFs, organize subjects, ask questions with page citations, and generate flashcards, multiple-choice questions and revision outlines. Accounts and PDFs persist. Study chats live in the open app's memory. Choose **Export chat as PDF** to download a copy before refreshing.
+Medibot is a source-grounded medical study workspace. Students upload lecture PDFs, organize subjects and ask questions with page citations. The Study Tools tab previews planned flashcards, quizzes and revision notes. Accounts and PDFs persist. Study chats live in the open app's memory. Choose **Export chat as PDF** to download a copy before refreshing.
 
 An index is available for twelve hours after a successful commit. Expiry removes its vectors and extracted page text. The original PDF stays in My library and can be re-indexed.
 
@@ -18,6 +18,8 @@ notepad .env
 ```
 
 On Linux and macOS use `cp .env.example .env` and edit the copy. In an existing checkout with a configured `.env`, keep that file. Set independent, random, URL-safe values for `AUTH_SECRET` and `POSTGRES_PASSWORD`. For generation, configure an authorized model and its API key. The first embedding run needs internet access to download the configured CPU model.
+
+Before exposing the app publicly, add Cloudflare Turnstile site and secret keys to `.env` and set `TURNSTILE_REQUIRED=true`. Local development without keys keeps the challenge off; the auth rate limit still applies. See [Security audit](docs/security-audit.md).
 
 ```sh
 docker compose config --quiet
@@ -44,8 +46,9 @@ Medibot combines a medical study interface with explicit document, storage and i
 | Bounded, ordered processing | Each inference worker has a separate render process with one page of lookahead. Bounded range queues stream ready pages into ordered chunking and embedding. Results may finish out of order, but document/page/chunk order and original citation numbers remain deterministic. |
 | Validated publication | All ranges must reach terminal states before publication. Vector/metadata validation and an atomic manifest update prevent retrieval from seeing an unfinished generation. Owner-scoped filesystem roots, authorization and collection locking protect source and index boundaries. |
 | Inspectable OCR | Raw text, confidence, bounding boxes, attempts and timings are retained with the index. Conservative layout handling supports simple columns/tables and exposes warnings. OCR does not rewrite doses with an LLM; model confidence is not a medical correctness score. |
-| Study-focused interface | A warm paper theme spans the workspace. PDF upload has drag feedback, file cards and real transfer progress; source selection sits in the chat toolbar. The model menu shows GPT OSS 120B and Nemotron, with missing-key models disabled. Chat export produces a PDF. |
+| Study-focused interface | A warm paper theme spans the workspace. PDF upload has drag feedback, file cards, real transfer progress and a storage review. The model menu sits beside Send; missing-key models are disabled. Study Tools previews planned features. Chat export produces a PDF. |
 | Deliberate dependency boundaries | FastEmbed and FAISS provide CPU retrieval. OCR has its own image and persistent model cache; optional reranking stays outside the default dependency set. Cleanup decisions and retained external entry points are recorded in the dependency audit. |
+| Auth abuse controls | Password sign-in and registration validate Turnstile tokens server-side when configured. Nginx applies a separate auth rate limit and security headers; production config requires real keys. Legacy password hashes upgrade after a successful sign-in. |
 
 ### OCR configuration and operating limits
 

@@ -63,6 +63,63 @@ test.beforeEach(async ({ page }) => {
     });
   });
 });
+test("dashboard card text stays readable on hover in both themes", async ({ page }) => {
+  for (const theme of ["light", "dark"]) {
+    await page.addInitScript((value) => localStorage.setItem("medibot-theme", value), theme);
+    await page.goto("/");
+    for (const selector of [".practice-card", ".shortcut"]) {
+      const card = page.locator(selector).first();
+      await card.hover();
+      const contrast = await card.evaluate((node) => {
+        const rgb = (value) => getComputedStyle(value).color.match(/[\d.]+/g).slice(0, 3).map(Number);
+        const channels = (value) => value.map((v) => {
+          const x = v / 255;
+          return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+        });
+        const luminance = (value) => {
+          const [r, g, b] = channels(value);
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const foreground = luminance(rgb(node.querySelector("strong")));
+        const background = luminance(getComputedStyle(node).backgroundColor.match(/[\d.]+/g).slice(0, 3).map(Number));
+        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      });
+      expect(contrast).toBeGreaterThan(4.5);
+    }
+  }
+});
+test("sign-in waits for the challenge and sends its token", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.turnstile = {
+      render: (_node, options) => { window.completeChallenge = options.callback; return "test-widget"; },
+      remove: () => {},
+      reset: () => {},
+    };
+  });
+  await page.route("**/api/auth/config", (route) => route.fulfill({ json: {
+    google_client_id: "", turnstile_site_key: "public-test-key",
+  } }));
+  let submitted;
+  await page.route("**/api/auth/login", (route) => {
+    submitted = route.request().postDataJSON();
+    return route.fulfill({ json: { token: "new-session", user: {
+      id: "a", name: "Student", email: "a@example.org",
+    } } });
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Account settings" }).click();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const form = page.locator(".auth-box form");
+  await expect(page.locator(".turnstile-widget")).toBeAttached();
+  await expect.poll(() => page.evaluate(() => typeof window.completeChallenge)).toBe("function");
+  await expect(form.getByRole("button", { name: "Sign in" })).toBeDisabled();
+  await page.evaluate(() => window.completeChallenge("verified-token"));
+  await form.getByLabel("Email").fill("a@example.org");
+  await form.locator('input[type="password"]').fill("example-password");
+  await form.getByRole("button", { name: "Sign in" }).click();
+  expect(submitted.captcha_token).toBe("verified-token");
+});
 test("library distinguishes a full disk from an unavailable measurement", async ({ page }) => {
   const summary = "**/api/storage/summary";
   await page.route(summary, (route) => route.fulfill({ json: { physical_free: 0 } }));
@@ -184,7 +241,7 @@ test("insufficient preflight blocks file transfer and starts with no selections"
     buffer: Buffer.from(await sample.save()),
   });
   await expect(
-    page.getByText("Insufficient storage — action required"),
+    page.getByText("Free up storage to continue"),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Confirm upload" }),
@@ -275,6 +332,7 @@ test("uses the chosen model and document subset and reveals the cited excerpt", 
     });
   });
   await page.goto("/chat");
+  await expect(page.locator(".composer .model-send-controls").getByLabel("Study model")).toBeVisible();
   await page.locator(".source-picker summary").click();
   await page.getByLabel("second.pdf").uncheck();
   await page.getByLabel("Study model").selectOption("groq/second");
@@ -289,45 +347,15 @@ test("uses the chosen model and document subset and reveals the cited excerpt", 
   expect(sent.document_ids).toEqual(["first"]);
   expect(sent.model).toBe("second");
 });
-test("study activities handle a provider failure and reveal a retry result", async ({
-  page,
-}) => {
-  let attempts = 0;
-  let selectedModel;
-  await page.route("**/api/study", (r) => {
-    selectedModel = r.request().postDataJSON().model;
-    return ++attempts === 1
-      ? r.fulfill({ status: 503, json: { detail: "Provider unavailable" } })
-      : r.fulfill({
-          json: {
-            item: {
-              question: "Practice question",
-              answer: "Practice answer",
-              explanation: "From the lecture.",
-            },
-            source: {
-              filename: "Lecture.pdf",
-              page: 3,
-              snippet: "Source text",
-            },
-          },
-        });
-  });
+test("study tools shows planned features without a live generator", async ({ page }) => {
+  let requests = 0;
+  await page.route("**/api/study", (route) => { requests++; return route.abort(); });
   await page.goto("/study");
-  await expect(page.getByLabel("Study model")).toHaveValue("groq/test");
-  const generate = page.getByRole("button", { name: "Generate", exact: true });
-  await generate.click();
-  expect(selectedModel).toBe("test");
-  await expect(page.getByRole("alert")).toBeVisible();
-  await generate.click();
-  await page.getByRole("button", { name: "Reveal answer" }).click();
-  await expect(
-    page.getByText("Practice answer", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Needs revision" }).click();
-  await expect(
-    page.locator(".panel span").filter({ hasText: "Needs revision" }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Study tools are taking shape." })).toBeVisible();
+  await expect(page.locator(".study-preview-card")).toHaveCount(3);
+  await expect(page.getByRole("link", { name: "Study in chat" })).toHaveAttribute("href", "/chat");
+  await expect(page.getByRole("button", { name: "Generate" })).toHaveCount(0);
+  expect(requests).toBe(0);
 });
 
 test("upload selection responds to drag and shows the real file size", async ({ page }) => {
@@ -347,6 +375,11 @@ test("upload selection responds to drag and shows the real file size", async ({ 
   await page.locator("input[type=file]").setInputFiles({ name: "Lecture.pdf", mimeType: "application/pdf", buffer });
   await expect(page.locator(".upload-file")).toContainText("Lecture.pdf");
   await expect(page.locator(".upload-file small")).toContainText("pages");
+  await expect(page.getByRole("heading", { name: "Ready to upload" })).toBeVisible();
+  await expect(page.getByText("Enough space to upload")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirm upload" })).toBeEnabled();
+  await page.getByRole("button", { name: "Change PDFs" }).click();
+  await expect(page.getByRole("heading", { name: "Ready to upload" })).toHaveCount(0);
 });
 
 test("retains an expired PDF and recovers the indexing job after refresh", async ({

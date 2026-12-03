@@ -18,8 +18,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 app = FastAPI(title="MediBot Auth Service", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[origin.strip() for origin in os.getenv("AUTH_CORS_ORIGINS", "*").split(",") if origin.strip()],
-    allow_credentials=True,
+    allow_origins=[origin.strip() for origin in os.getenv("AUTH_CORS_ORIGINS", "http://localhost:8080,http://localhost:5173").split(",") if origin.strip()],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

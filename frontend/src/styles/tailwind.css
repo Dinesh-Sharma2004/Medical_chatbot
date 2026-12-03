@@ -427,9 +427,11 @@ button.primary,
   padding: 19px 24px;
   border-radius: 12px;
   text-align: left;
+  color: var(--ink);
 }
 .practice-card:hover {
   background: var(--card);
+  color: var(--ink);
   transform: translateY(-3px);
 }
 .practice-card.flipped {
@@ -496,10 +498,12 @@ button.primary,
   gap: 6px;
   padding: 20px;
   background: var(--surface);
+  color: var(--ink);
   border-radius: var(--radius);
 }
 .shortcut:hover {
   background: var(--surface);
+  color: var(--ink);
   transform: translateY(-3px);
   box-shadow: var(--shadow);
 }
@@ -700,28 +704,21 @@ progress {
   width: 100%;
   accent-color: var(--primary);
 }
-.tool-tabs,
 .segmented {
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
   margin: 16px 0;
 }
-.tool-tabs button[aria-pressed="true"],
 .segmented button[aria-pressed="true"] {
   background: var(--wash);
   border-color: var(--primary);
 }
-.tool-form,
 .auth-box form,
 .options[open] {
   display: grid;
   gap: 14px;
 }
-.tool-form {
-  max-width: 760px;
-}
-.tool-form label,
 .auth-box label,
 .options label {
   display: grid;
@@ -729,12 +726,8 @@ progress {
   font-weight: 600;
   font-size: 14px;
 }
-.tool-form button,
 .auth-box form button {
   justify-self: start;
-}
-.tool-tabs svg {
-  width: 19px;
 }
 dialog {
   margin: auto;
@@ -1103,7 +1096,7 @@ details.panel summary {
 .library-link { display: inline-block; margin-block: 8px; font-weight: 600; }
 .chat-main .conversation { background: var(--paper); border: 0; box-shadow: none; min-width: 0; }
 .chat-actions { min-height: 48px; padding: 4px 0 10px; }
-.model-picker { display: flex; align-items: center; gap: 8px; margin-right: auto; font-weight: 650; }
+.model-picker { display: flex; align-items: center; }
 .chat-actions > details { position: relative; padding: 0; border: 0; }
 .chat-actions > details > summary { display: inline-flex; align-items: center; gap: 6px; padding: 8px 11px; border-radius: 12px; list-style: none; }
 .chat-actions > details > summary::-webkit-details-marker { display: none; }
@@ -1142,6 +1135,9 @@ details.panel summary {
 .citations blockquote { border-inline-start: 2px solid var(--line); padding-inline-start: 12px; margin: 12px 0; }
 .chat-main .composer { border-radius: 20px; }
 .chat-main .composer textarea { min-height: 56px; border: none; background: transparent; }
+.model-send-controls { display: flex; align-items: center; justify-content: flex-end; gap: 9px; min-width: 0; }
+.model-picker select { max-width: min(210px, 42vw); border-radius: 999px; background: var(--rail); color: var(--ink); font-weight: 650; cursor: pointer; }
+.model-picker select:hover { border-color: var(--primary); background: var(--wash); }
 .chat-main .options { border: 0; color: var(--muted); }
 .chat-empty .tile { background: var(--wash); color: var(--primary); }
 .dropzone { transition: border-color .2s ease, background-color .2s ease, transform .2s ease, box-shadow .2s ease; }
@@ -1157,5 +1153,39 @@ details.panel summary {
 .upload-transfer progress::-webkit-progress-bar { background: var(--rail); border-radius: 100px; }
 .upload-transfer progress::-webkit-progress-value { background: var(--primary); border-radius: 100px; transition: width .18s ease; }
 .upload-transfer progress::-moz-progress-bar { background: var(--primary); border-radius: 100px; }
-@media (max-width: 600px) { .chat-actions .model-picker { width: 100%; } .chat-actions .source-picker[open], .chat-actions .options[open] { width: 100%; } }
-@media (prefers-reduced-motion: reduce) { .dropzone, .upload-file, .document, .doc-line, .upload-transfer progress::-webkit-progress-value { transition: none; } .dropzone.is-dragging, .upload-file:hover, .document:hover, .doc-line:hover { transform: none; } }
+.upload-review { display: grid; gap: 15px; border-color: var(--line); box-shadow: var(--shadow); }
+.upload-review h2, .upload-review p { margin: 0; }
+.upload-review-heading, .upload-review-summary, .upload-review-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.upload-review-heading p { margin-top: 3px; }
+.upload-review-count { border-radius: 999px; padding: 5px 11px; background: var(--wash); color: var(--primary); font-weight: 650; white-space: nowrap; }
+.upload-review-summary { border-top: 1px solid var(--line); padding-top: 12px; color: var(--muted); font-size: 13px; }
+.upload-review-summary span { display: flex; gap: 6px; }
+.upload-review-summary strong { color: var(--ink); }
+.upload-review-status { display: flex; align-items: center; gap: 8px; border-radius: 12px; padding: 10px 12px; font-weight: 650; }
+.upload-review-status.fits { background: var(--success-surface); color: var(--success-ink); }
+.upload-review-status.needs-space { background: var(--peach); color: var(--danger); }
+.upload-review-actions { justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 12px; }
+.study-preview-page { max-width: 1100px; margin-inline: auto; }
+.study-preview-hero { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; min-height: 325px; padding: clamp(28px, 5vw, 60px); border: 1px solid var(--line); border-radius: 22px; background: var(--hero); }
+.study-preview-hero > :not(.study-preview-decoration) { position: relative; z-index: 1; }
+.study-preview-kicker { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; padding: 6px 11px; background: var(--wash); color: var(--primary); font-size: 13px; font-weight: 700; }
+.study-preview-hero h1 { max-width: 17ch; margin-top: 17px; }
+.study-preview-hero p { max-width: 44ch; margin: 10px 0 20px; }
+.study-preview-link { display: inline-flex; align-items: center; gap: 9px; border: 1px solid var(--primary); border-radius: 999px; padding: 10px 16px; background: var(--primary); color: var(--paper); font-weight: 650; text-decoration: none; transition: transform .2s ease, filter .2s ease; }
+.study-preview-link:hover { transform: translateY(-2px); filter: brightness(.94); }
+.study-preview-decoration { position: absolute; right: 8%; top: 50%; width: 210px; height: 200px; transform: translateY(-50%); }
+.study-preview-decoration span { position: absolute; display: grid; place-items: center; width: 72px; height: 72px; border: 1px solid var(--line); border-radius: 18px; background: var(--butter); color: var(--primary); box-shadow: var(--shadow); animation: study-float 3.8s ease-in-out infinite; }
+.study-preview-decoration span:nth-child(1) { top: 4px; left: 60px; transform: rotate(-12deg); }
+.study-preview-decoration span:nth-child(2) { top: 89px; left: 0; background: var(--mint); animation-delay: -.8s; }
+.study-preview-decoration span:nth-child(3) { top: 102px; right: 0; background: var(--lilac); animation-delay: -1.6s; }
+@keyframes study-float { 50% { translate: 0 -9px; } }
+.study-preview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
+.study-preview-card { min-width: 0; padding: 22px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease; }
+.study-preview-card:hover { transform: translateY(-5px); border-color: var(--primary); box-shadow: 0 12px 28px #4b29131c; }
+.study-preview-card .tile { transition: transform .2s ease; }
+.study-preview-card:hover .tile { transform: rotate(-8deg) scale(1.08); }
+.study-preview-card h2 { margin: 12px 0 5px; font-size: 19px; }
+.study-preview-card p { margin: 0; }
+@media (max-width: 760px) { .study-preview-decoration { right: -65px; opacity: .22; } .study-preview-grid { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .chat-actions .source-picker[open], .chat-actions .options[open] { width: 100%; } .composer .row.spread { align-items: stretch; } .model-send-controls { width: 100%; justify-content: space-between; } .model-picker { min-width: 0; } .model-picker select { max-width: min(210px, 55vw); } }
+@media (prefers-reduced-motion: reduce) { .dropzone, .upload-file, .document, .doc-line, .upload-transfer progress::-webkit-progress-value, .study-preview-link, .study-preview-card, .study-preview-card .tile { transition: none; } .study-preview-decoration span { animation: none; } .dropzone.is-dragging, .upload-file:hover, .document:hover, .doc-line:hover, .study-preview-link:hover, .study-preview-card:hover, .study-preview-card:hover .tile { transform: none; } }

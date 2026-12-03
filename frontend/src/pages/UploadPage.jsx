@@ -3,7 +3,7 @@ import { useMultiUpload } from "../hooks/useMultiUpload";
 import { requestApi, API_BASE } from "../api";
 
 import DocumentRow from "../components/DocumentRow";
-import { UploadCloud, FolderOpen, FileText } from "lucide-react";
+import { UploadCloud, FolderOpen, FileText, CheckCircle2, AlertCircle } from "lucide-react";
 import { bytes as mb, Storage } from "../components/Desk";
 export default function UploadPage({ token }) {
   const {
@@ -280,8 +280,14 @@ export default function UploadPage({ token }) {
         </section>
       )}
       {estimate && (
-        <div className="panel space-y-2">
-          <h2>Upload estimate</h2>
+        <section className="panel upload-review" aria-labelledby="upload-review-title">
+          <div className="upload-review-heading">
+            <div>
+              <h2 id="upload-review-title">Ready to upload</h2>
+              <p>Review your PDFs and available storage.</p>
+            </div>
+            <span className="upload-review-count">{pending.length} {pending.length === 1 ? "PDF" : "PDFs"}</span>
+          </div>
           <div className="upload-selection">
             {pending.map((f) => <div className="upload-file" key={f.name + f.size}>
               <FileText size={20} aria-hidden="true" />
@@ -289,12 +295,14 @@ export default function UploadPage({ token }) {
               <small>{mb(f.size)}{pagesByFile.current.has(f) ? ` · ${pagesByFile.current.get(f)} pages` : ""}</small>
             </div>)}
           </div>
-          <p>Estimated index {mb(estimate.estimated_index_low)}–{mb(estimate.estimated_index_high)} · Available {mb(estimate.available_index_bytes)}</p>
-          <strong>
-            {estimate.fits
-              ? "Sufficient storage"
-              : "Insufficient storage — action required"}
-          </strong>
+          <div className="upload-review-summary">
+            <span>Estimated index <strong>{mb(estimate.estimated_index_low)}–{mb(estimate.estimated_index_high)}</strong></span>
+            <span>Available <strong>{mb(estimate.available_index_bytes)}</strong></span>
+          </div>
+          <div className={"upload-review-status " + (estimate.fits ? "fits" : "needs-space")} role="status">
+            {estimate.fits ? <CheckCircle2 size={18} aria-hidden="true" /> : <AlertCircle size={18} aria-hidden="true" />}
+            <span>{estimate.fits ? "Enough space to upload" : "Free up storage to continue"}</span>
+          </div>
           {!estimate.fits && (
             <fieldset>
               <legend>Free up index storage</legend>
@@ -335,10 +343,15 @@ export default function UploadPage({ token }) {
               </button>
             </fieldset>
           )}
-          <button disabled={busy || !estimate.fits} onClick={upload}>
-            Confirm upload
-          </button>
-        </div>
+          <div className="upload-review-actions">
+            <button type="button" disabled={busy} onClick={() => { setPending([]); setEstimate(null); setSelected([]); setTicket(null); }}>
+              Change PDFs
+            </button>
+            <button type="button" className="primary" disabled={busy || !estimate.fits} onClick={upload}>
+              <UploadCloud size={17} aria-hidden="true" /> Confirm upload
+            </button>
+          </div>
+        </section>
       )}
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}

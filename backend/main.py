@@ -67,7 +67,7 @@ DEFAULT_FRONTEND_DIST = os.path.normpath(
 )
 FRONTEND_DIST = os.getenv("FRONTEND_DIST", DEFAULT_FRONTEND_DIST)
 
-app = FastAPI(title="MediBot Backend (Groq RAG)", version="4.0.0")
+app = FastAPI(title="MediBot Backend", version="4.0.0")
 init_auth_db()
 app.include_router(auth_router)
 
@@ -88,7 +88,7 @@ app.add_middleware(
             "CORS_ORIGINS", "http://localhost:8080,http://localhost:5173"
         ).split(",")
     ],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

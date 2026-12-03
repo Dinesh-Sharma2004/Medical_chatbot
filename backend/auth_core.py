@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Optional
 from urllib.parse import urlparse
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
@@ -21,9 +22,9 @@ except ImportError:  # pragma: no cover - optional unless Postgres is configured
     dict_row = None
 
 try:
-    from .http_clients import async_client
+    from .http_clients import async_client, sync_client
 except ImportError:
-    from http_clients import async_client
+    from http_clients import async_client, sync_client
 
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +42,15 @@ AUTH_DATABASE_URL = (
 AUTH_SECRET = os.getenv("AUTH_SECRET") or os.getenv("SECRET_KEY") or secrets.token_urlsafe(48)
 TOKEN_TTL_SECONDS = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", str(60 * 60 * 24 * 7)))
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+TURNSTILE_SITE_KEY = os.getenv("TURNSTILE_SITE_KEY", "").strip()
+TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+TURNSTILE_REQUIRED = os.getenv("TURNSTILE_REQUIRED", "false").lower() == "true"
+if (bool(TURNSTILE_SITE_KEY) != bool(TURNSTILE_SECRET_KEY)) or (
+    TURNSTILE_REQUIRED and not TURNSTILE_SECRET_KEY
+):
+    raise RuntimeError("Turnstile requires both site and secret keys")
+TURNSTILE_ENABLED = bool(TURNSTILE_SECRET_KEY)
+PASSWORD_ITERATIONS = 600_000
 
 
 def _database_backend() -> str:
@@ -59,6 +69,7 @@ class RegisterRequest(BaseModel):
     name: str = Field(default="", max_length=120)
     email: str = Field(max_length=254)
     password: str = Field(min_length=6, max_length=256)
+    captcha_token: str = Field(default="", max_length=2048)
 
     @field_validator("email")
     @classmethod
@@ -71,7 +82,8 @@ class RegisterRequest(BaseModel):
 
 class LoginRequest(BaseModel):
     email: str = Field(max_length=254)
-    password: str
+    password: str = Field(max_length=256)
+    captcha_token: str = Field(default="", max_length=2048)
 
     @field_validator("email")
     @classmethod
@@ -154,19 +166,29 @@ def _unb64(data: str) -> bytes:
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 180_000)
-    return f"pbkdf2_sha256${_b64(salt)}${_b64(digest)}"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS)
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${_b64(salt)}${_b64(digest)}"
 
 
 def verify_password(password: str, stored: Optional[str]) -> bool:
     if not stored:
         return False
     try:
-        method, salt_b64, digest_b64 = stored.split("$", 2)
+        parts = stored.split("$")
+        if len(parts) == 3:
+            method, salt_b64, digest_b64 = parts
+            iterations = 180_000
+        elif len(parts) == 4:
+            method, count, salt_b64, digest_b64 = parts
+            iterations = int(count)
+        else:
+            return False
         if method != "pbkdf2_sha256":
             return False
+        if not 1 <= iterations <= PASSWORD_ITERATIONS:
+            return False
         expected = _unb64(digest_b64)
-        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), _unb64(salt_b64), 180_000)
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), _unb64(salt_b64), iterations)
         return hmac.compare_digest(actual, expected)
     except Exception:
         return False
@@ -244,11 +266,32 @@ async def verify_google_credential(credential: str) -> Dict[str, Any]:
 router = APIRouter(prefix="/api", tags=["auth"])
 
 
+def verify_turnstile(token: str) -> None:
+    if not TURNSTILE_ENABLED:
+        return
+    if not token:
+        raise HTTPException(status_code=400, detail="Complete the verification challenge")
+    try:
+        with sync_client(timeout=5) as client:
+            response = client.post(
+                "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+                data={"secret": TURNSTILE_SECRET_KEY, "response": token},
+            )
+        response.raise_for_status()
+        result = response.json()
+        valid = isinstance(result, dict) and result.get("success") is True
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=503, detail="Verification service unavailable") from exc
+    if not valid:
+        raise HTTPException(status_code=400, detail="Verification failed. Try again")
+
+
 @router.get("/auth/config")
 def auth_config():
     return {
         "google_client_id": GOOGLE_CLIENT_ID,
         "google_enabled": bool(GOOGLE_CLIENT_ID),
+        "turnstile_site_key": TURNSTILE_SITE_KEY if TURNSTILE_ENABLED else "",
         "storage": storage_label(),
         "storage_backend": DB_BACKEND,
     }
@@ -256,6 +299,7 @@ def auth_config():
 
 @router.post("/auth/register")
 def register(payload: RegisterRequest):
+    verify_turnstile(payload.captcha_token)
     now = int(time.time())
     user_id = secrets.token_urlsafe(18)
     placeholder = "%s" if DB_BACKEND == "postgres" else "?"
@@ -285,10 +329,18 @@ def register(payload: RegisterRequest):
 
 @router.post("/auth/login")
 def login(payload: LoginRequest):
+    verify_turnstile(payload.captcha_token)
     placeholder = "%s" if DB_BACKEND == "postgres" else "?"
     row = _one(f"SELECT * FROM users WHERE email = {placeholder}", (payload.email.lower(),))
     if not row or not verify_password(payload.password, row.get("password_hash")):
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    if row["password_hash"].count("$") == 2:
+        with _connect() as conn:
+            placeholder = "%s" if DB_BACKEND == "postgres" else "?"
+            conn.execute(
+                f"UPDATE users SET password_hash = {placeholder} WHERE id = {placeholder} AND password_hash = {placeholder}",
+                (hash_password(payload.password), row["id"], row["password_hash"]),
+            )
     return _auth_response(row)
 
 

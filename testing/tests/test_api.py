@@ -1,6 +1,8 @@
 """Integration fixtures use a private SQLite database and synthetic PDFs."""
 
 import io
+import base64
+import hashlib
 import json
 import os
 import tempfile
@@ -8,6 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
+import httpx
 
 # Set these before importing the application, independently of developer .env files.
 scratch = tempfile.TemporaryDirectory()
@@ -22,6 +25,9 @@ os.environ.update(
     AUTH_SECRET="isolated-test-secret",
     GROQ_API_KEYS="offline-test",
     AI_MODEL_CATALOG_JSON="",
+    TURNSTILE_REQUIRED="false",
+    TURNSTILE_SITE_KEY="",
+    TURNSTILE_SECRET_KEY="",
     RAG_WARMUP_ON_INGEST="false",
 )
 from fastapi.testclient import TestClient
@@ -94,6 +100,44 @@ class ApiTests(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 200, res.text)
         return {"Authorization": "Bearer " + res.json()["token"]}
+
+    def test_turnstile_is_verified_server_side_without_exposing_secret(self):
+        seen = []
+
+        def verify(request):
+            seen.append(request.content.decode())
+            if "response=offline" in seen[-1]:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"success": "response=good" in seen[-1]})
+
+        with (
+            patch.object(auth_core, "TURNSTILE_ENABLED", True),
+            patch.object(auth_core, "TURNSTILE_SITE_KEY", "public-test-key"),
+            patch.object(auth_core, "TURNSTILE_SECRET_KEY", "private-test-key"),
+            patch.object(auth_core, "sync_client", side_effect=lambda timeout: httpx.Client(transport=httpx.MockTransport(verify))),
+        ):
+            config = self.client.get("/api/auth/config").json()
+            self.assertEqual(config["turnstile_site_key"], "public-test-key")
+            self.assertNotIn("private-test-key", json.dumps(config))
+            credentials = {"email": "alice@example.org", "password": "example-password"}
+            self.assertEqual(self.client.post("/api/auth/login", json=credentials).status_code, 400)
+            self.assertEqual(self.client.post("/api/auth/register", json={"name": "c", **credentials}).status_code, 400)
+            self.assertEqual(self.client.post("/api/auth/login", json={**credentials, "captcha_token": "bad"}).status_code, 400)
+            self.assertEqual(self.client.post("/api/auth/login", json={**credentials, "captcha_token": "offline"}).status_code, 503)
+            self.assertEqual(self.client.post("/api/auth/login", json={**credentials, "captcha_token": "good"}).status_code, 200)
+            self.assertEqual(self.client.post("/api/auth/register", json={"name": "c", "email": "c@example.org", "password": "example-password", "captcha_token": "good"}).status_code, 200)
+        self.assertTrue(all("secret=private-test-key" in body for body in seen))
+
+    def test_legacy_password_hash_upgrades_after_login(self):
+        salt = b"legacy-test-salt"
+        encode = lambda value: base64.urlsafe_b64encode(value).decode().rstrip("=")
+        digest = hashlib.pbkdf2_hmac("sha256", b"example-password", salt, 180_000)
+        legacy = f"pbkdf2_sha256${encode(salt)}${encode(digest)}"
+        with auth_core._connect() as conn:
+            conn.execute("UPDATE users SET password_hash = ? WHERE email = ?", (legacy, "alice@example.org"))
+        self.assertEqual(self.client.post("/api/auth/login", json={"email": "alice@example.org", "password": "example-password"}).status_code, 200)
+        stored = auth_core._one("SELECT password_hash FROM users WHERE email = ?", ("alice@example.org",))["password_hash"]
+        self.assertTrue(stored.startswith("pbkdf2_sha256$600000$"))
 
     def upload(self, name="notes", owner=None):
         response = self.client.post(

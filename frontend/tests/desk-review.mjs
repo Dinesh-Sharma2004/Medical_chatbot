@@ -60,7 +60,7 @@ try {
       ["Dashboard", "Welcome back, Desk.", "dashboard"],
       ["My library", "My library", "library"],
       ["Study chat", "Study chat", "chat"],
-      ["Study tools", "Study tools", "tools"],
+      ["Study tools", "Study tools are taking shape.", "tools"],
       ["Settings", "Settings", "settings"],
     ]) {
       await nav.getByRole("link", { name: section, exact: true }).click();

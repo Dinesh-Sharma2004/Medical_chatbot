@@ -1,10 +1,10 @@
-langchain-community==0.3.29
-langchain-text-splitters==0.3.11
+langchain-community==0.4.2
+langchain-text-splitters==1.2.0
 faiss-cpu==1.12.0
-fastembed==0.4.2
-pypdf==6.0.0
+fastembed==0.9.1
+pypdf==6.21.4
 pypdfium2==5.7.1
 PyMuPDF==1.26.7
-langchain-core==0.3.86
+langchain-core==1.9.0
 numpy>=1.26,<3
 onnxruntime>=1.17,<1.20

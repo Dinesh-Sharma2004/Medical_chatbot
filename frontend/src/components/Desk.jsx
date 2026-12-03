@@ -162,7 +162,7 @@ export const destinations = [
   {
     route: "/study",
     title: "Study tools",
-    desc: "Practice with flashcards and quizzes.",
+    desc: "Flashcards, quizzes and notes are coming soon.",
     icon: Layers,
     color: "lilac",
   },

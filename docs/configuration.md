@@ -5,6 +5,7 @@ Compose reads the repository-root .env file. .env.example and .env.production.ex
 | Setting | Meaning |
 | --- | --- |
 | AUTH_SECRET, POSTGRES_PASSWORD | Required independent secrets. Keep AUTH_SECRET stable across replicas and restarts. |
+| TURNSTILE_REQUIRED, TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY | Set `TURNSTILE_REQUIRED=true` for public deployments and provide both Cloudflare Turnstile keys. Only the site key reaches the browser. Missing keys stop startup when required. |
 | POSTGRES_DB, POSTGRES_USER | Database and role initialized on the first volume startup |
 | GROQ_API_KEYS | Comma-separated Groq keys |
 | NVIDIA_NIM_API_KEY | Optional server-side provider credentials |

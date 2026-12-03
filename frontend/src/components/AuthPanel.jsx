@@ -9,6 +9,7 @@ import {
 import { pushToast } from "./ToastContainer";
 
 const GOOGLE_SCRIPT = "https://accounts.google.com/gsi/client";
+const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
 function loadGoogleScript() {
   if (window.google?.accounts?.id) return Promise.resolve();
@@ -29,6 +30,24 @@ function loadGoogleScript() {
   });
 }
 
+function loadTurnstileScript() {
+  if (window.turnstile?.render) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${TURNSTILE_SCRIPT}"]`);
+    const script = existing || document.createElement("script");
+    script.addEventListener("load", resolve, { once: true });
+    script.addEventListener("error", () => {
+      script.remove();
+      reject(new Error("Verification could not load. Refresh and try again."));
+    }, { once: true });
+    if (!existing) {
+      script.src = TURNSTILE_SCRIPT;
+      script.async = true;
+      document.head.appendChild(script);
+    }
+  });
+}
+
 export default function AuthPanel({ token, onAuth }) {
   const [mode, setMode] = useState("login");
   const [form, setForm] = useState({ name: "", email: "", password: "" });
@@ -36,13 +55,45 @@ export default function AuthPanel({ token, onAuth }) {
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [googleClientId, setGoogleClientId] = useState("");
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState("");
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [configReady, setConfigReady] = useState(false);
   const googleRef = useRef(null);
+  const turnstileRef = useRef(null);
+  const widgetId = useRef(null);
 
   useEffect(() => {
     getAuthConfig()
-      .then((cfg) => setGoogleClientId(cfg.google_client_id || ""))
-      .catch(() => setGoogleClientId(""));
+      .then((cfg) => {
+        setGoogleClientId(cfg.google_client_id || "");
+        setTurnstileSiteKey(cfg.turnstile_site_key || "");
+        setConfigReady(true);
+      })
+      .catch(() => setError("Sign-in is unavailable. Refresh and try again."));
   }, []);
+
+  useEffect(() => {
+    if (!turnstileSiteKey || !turnstileRef.current) return;
+    let mounted = true;
+    loadTurnstileScript()
+      .then(() => {
+        if (!mounted) return;
+        widgetId.current = window.turnstile.render(turnstileRef.current, {
+          sitekey: turnstileSiteKey,
+          callback: setCaptchaToken,
+          "expired-callback": () => setCaptchaToken(""),
+          "error-callback": () => setCaptchaToken(""),
+        });
+      })
+      .catch((err) => { if (mounted) setError(err.message); });
+    return () => {
+      mounted = false;
+      if (widgetId.current !== null) {
+        window.turnstile?.remove(widgetId.current);
+        widgetId.current = null;
+      }
+    };
+  }, [turnstileSiteKey, mode]);
 
   useEffect(() => {
     if (!googleClientId || !googleRef.current || token) return;
@@ -91,8 +142,8 @@ export default function AuthPanel({ token, onAuth }) {
     try {
       const session =
         mode === "register"
-          ? await registerUser(form)
-          : await loginUser({ email: form.email, password: form.password });
+          ? await registerUser({ ...form, captchaToken })
+          : await loginUser({ email: form.email, password: form.password, captchaToken });
       onAuth(session);
       pushToast({
         type: "success",
@@ -101,6 +152,10 @@ export default function AuthPanel({ token, onAuth }) {
       });
     } catch (err) {
       setError(err.message);
+      if (turnstileSiteKey) {
+        setCaptchaToken("");
+        if (widgetId.current !== null) window.turnstile?.reset(widgetId.current);
+      }
     } finally {
       setBusy(false);
     }
@@ -110,7 +165,11 @@ export default function AuthPanel({ token, onAuth }) {
     <div className="auth-box">
       <div className="segmented">
         {["login", "register"].map((m) => (
-          <button key={m} aria-pressed={mode === m} onClick={() => setMode(m)}>
+          <button key={m} aria-pressed={mode === m} onClick={() => {
+            setMode(m);
+            setCaptchaToken("");
+            setError("");
+          }}>
             {m === "login" ? "Sign in" : "Create account"}
           </button>
         ))}
@@ -160,8 +219,9 @@ export default function AuthPanel({ token, onAuth }) {
             </button>
           </span>
         </label>
+        {turnstileSiteKey && <div ref={turnstileRef} className="turnstile-widget" aria-label="Verification challenge" />}
         {error && <p role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>
+        <button className="primary" disabled={busy || !configReady || (turnstileSiteKey && !captchaToken)}>
           {busy
             ? "Please wait…"
             : mode === "register"

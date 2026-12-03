@@ -209,27 +209,6 @@ export default function ChatPage({ token, history }) {
 
         <div className="conversation">
           <div className="chat-actions">
-            <label className="model-picker">
-              Study model
-              <select
-                value={model ? modelKey(model) : ""}
-                onChange={(e) => setChosen(e.target.value)}
-                disabled={isLoading}
-              >
-                {!available.length && (
-                  <option value="">No configured model</option>
-                )}
-                {models.map((m) => (
-                  <option
-                    key={modelKey(m)}
-                    value={modelKey(m)}
-                    disabled={m.availability !== "configured"}
-                  >
-                    {m.display_name}{m.availability === "configured" ? "" : " · Add API key"}
-                  </option>
-                ))}
-              </select>
-            </label>
             <details className="source-picker">
           <summary>
             <FileText size={16} /> Sources · {ids?.length ?? docs.length}
@@ -463,21 +442,35 @@ export default function ChatPage({ token, history }) {
             />
             <div className="row spread">
               <small>
-                {ids?.length ?? docs.length} PDFs ·{" "}
-                {model?.display_name || "No configured model"}
+                {ids?.length ?? docs.length} PDFs
               </small>
-              {isLoading ? (
-                <button type="button" onClick={stop}>
-                  <Square size={15} /> Cancel
-                </button>
-              ) : (
-                <button
-                  className="primary"
-                  disabled={!input.trim() || !canSend}
-                >
-                  <Send size={15} /> Send
-                </button>
-              )}
+              <div className="model-send-controls">
+                <label className="model-picker">
+                  <select
+                    aria-label="Study model"
+                    value={model ? modelKey(model) : ""}
+                    onChange={(e) => setChosen(e.target.value)}
+                    disabled={isLoading}
+                  >
+                    {!available.length && <option value="">No configured model</option>}
+                    {models.map((m) => (
+                      <option key={modelKey(m)} value={modelKey(m)}
+                        disabled={m.availability !== "configured"}>
+                        {m.display_name}{m.availability === "configured" ? "" : " · Add API key"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {isLoading ? (
+                  <button type="button" onClick={stop}>
+                    <Square size={15} /> Cancel
+                  </button>
+                ) : (
+                  <button className="primary" disabled={!input.trim() || !canSend}>
+                    <Send size={15} /> Send
+                  </button>
+                )}
+              </div>
             </div>
           </form>
 

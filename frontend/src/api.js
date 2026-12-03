@@ -56,21 +56,21 @@ export async function getAuthConfig() {
   return res.json();
 }
 
-export async function registerUser({ name, email, password }) {
+export async function registerUser({ name, email, password, captchaToken }) {
   const res = await fetch(ENDPOINTS.AUTH_REGISTER, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, email, password }),
+    body: JSON.stringify({ name, email, password, captcha_token: captchaToken }),
   });
   if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail || "Registration failed");
   return res.json();
 }
 
-export async function loginUser({ email, password }) {
+export async function loginUser({ email, password, captchaToken }) {
   const res = await fetch(ENDPOINTS.AUTH_LOGIN, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, captcha_token: captchaToken }),
   });
   if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail || "Login failed");
   return res.json();

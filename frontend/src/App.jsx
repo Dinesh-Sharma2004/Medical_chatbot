@@ -154,7 +154,7 @@ function Workspace({ token, user, logout, go }) {
         path="/chat"
         element={<ChatPage token={token} history={history} />}
       />
-      <Route path="/study" element={<StudyTools token={token} />} />
+      <Route path="/study" element={<StudyTools />} />
       <Route
         path="/profile"
         element={<Preferences {...{ user, token, logout }} />}
