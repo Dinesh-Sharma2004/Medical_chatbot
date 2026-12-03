@@ -288,8 +288,7 @@ button.primary,
 }
 .surface,
 .main,
-.conversation,
-.chat-side {
+.conversation {
   min-width: 0;
 }
 .topbar {
@@ -547,7 +546,6 @@ button.primary,
   margin-left: auto;
 }
 .panel,
-.chat-side,
 .conversation,
 .empty,
 .doc-line,
@@ -768,39 +766,32 @@ dialog::backdrop {
 .chat-main {
   padding-inline: clamp(12px, 2vw, 36px);
 }
-.chat-grid {
-  display: grid;
-  grid-template-columns: minmax(155px, 0.75fr) minmax(0, 2.65fr) minmax(
-      155px,
-      0.8fr
-    );
-  gap: 12px;
-  align-items: start;
+.chat-layout {
+  max-width: 1080px;
+  margin-inline: auto;
 }
-.chat-side,
 .options,
 .chat-actions,
 .composer {
   padding: 14px;
 }
-.chat-side summary,
+.source-picker summary,
 .options summary,
 details.panel summary {
   cursor: pointer;
   font-weight: 650;
 }
-.chat-side summary svg {
+.source-picker summary svg {
   display: inline-block;
   vertical-align: middle;
 }
-.chat-side p,
-.chat-side blockquote,
+.source-picker p,
+.source-picker blockquote,
 .check {
   font-size: 13px;
   margin: 12px 0;
   color: var(--muted);
 }
-.chat-side,
 .turn {
   overflow-wrap: anywhere;
 }
@@ -905,14 +896,11 @@ details.panel summary {
 .prose code {
   font-family: monospace;
 }
-.chat-side section {
-  margin-top: 10px;
-}
-.chat-side blockquote {
+.source-picker blockquote {
   border-left: 2px solid var(--line);
   padding-left: 8px;
 }
-.chat-side button {
+.source-picker button {
   text-align: left;
 }
 .options[open] summary {
@@ -927,14 +915,6 @@ details.panel summary {
 }
 [role="alert"] {
   color: var(--danger);
-}
-@media (max-width: 1180px) {
-  .chat-grid {
-    grid-template-columns: minmax(145px, 1fr) minmax(0, 3fr);
-  }
-  .chat-side:last-child {
-    grid-column: 1/-1;
-  }
 }
 @media (max-width: 850px) {
   .workspace-nav {
@@ -976,8 +956,7 @@ details.panel summary {
     padding-inline: 16px;
   }
   .desk-hero,
-  .settings-grid,
-  .chat-grid {
+  .settings-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .desk-hero {
@@ -1033,9 +1012,6 @@ details.panel summary {
   }
   .guest-note {
     flex-wrap: wrap;
-  }
-  .chat-side:last-child {
-    grid-column: auto;
   }
   .transcript {
     height: 40dvh;
@@ -1118,12 +1094,7 @@ details.panel summary {
   }
 }
 
-.chat-main .chat-grid {
-  grid-template-columns: minmax(170px, 1fr) minmax(0, 3fr);
-  gap: clamp(12px, 2vw, 32px);
-}
-.chat-side { background: var(--rail); }
-.chat-side .check:has(span) {
+.source-picker .check:has(span) {
   padding: 12px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1132,7 +1103,19 @@ details.panel summary {
 .library-link { display: inline-block; margin-block: 8px; font-weight: 600; }
 .chat-main .conversation { background: var(--paper); border: 0; box-shadow: none; min-width: 0; }
 .chat-actions { min-height: 48px; padding: 4px 0 10px; }
-.chat-actions strong { margin-right: auto; color: var(--muted); }
+.model-picker { display: flex; align-items: center; gap: 8px; margin-right: auto; font-weight: 650; }
+.chat-actions > details { position: relative; padding: 0; border: 0; }
+.chat-actions > details > summary { display: inline-flex; align-items: center; gap: 6px; padding: 8px 11px; border-radius: 12px; list-style: none; }
+.chat-actions > details > summary::-webkit-details-marker { display: none; }
+.chat-actions > details > summary:hover, .chat-actions > details[open] > summary { background: var(--wash); color: var(--primary); }
+.chat-actions > details[open] { z-index: 3; }
+.source-picker[open], .chat-actions .options[open] { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 14px 34px #4b291322; padding: 12px; }
+.source-picker[open] { max-height: min(65vh, 560px); overflow: auto; min-width: min(320px, 82vw); }
+.chat-actions .options[open] { min-width: min(280px, 82vw); }
+.source-picker label:not(.check) { display: grid; gap: 6px; font-weight: 650; }
+.source-picker select { width: 100%; }
+.source-picker .check { margin: 8px 0; }
+.source-picker .check span { min-width: 0; overflow-wrap: anywhere; }
 .chat-main .transcript { padding: clamp(12px, 2vw, 24px) 6px; }
 .chat-main .turn { padding: clamp(14px, 2vw, 24px); border-radius: 16px; }
 .turn.user { background: var(--rail); margin-left: auto; width: fit-content; max-width: 88%; }
@@ -1161,6 +1144,18 @@ details.panel summary {
 .chat-main .composer textarea { min-height: 56px; border: none; background: transparent; }
 .chat-main .options { border: 0; color: var(--muted); }
 .chat-empty .tile { background: var(--wash); color: var(--primary); }
-@media (max-width: 850px) {
-  .chat-main .chat-grid { grid-template-columns: minmax(0, 1fr); }
-}
+.dropzone { transition: border-color .2s ease, background-color .2s ease, transform .2s ease, box-shadow .2s ease; }
+.dropzone:hover, .dropzone.is-dragging { background: var(--wash); border-color: var(--primary); box-shadow: 0 10px 28px #4b291314; }
+.dropzone.is-dragging { transform: scale(1.01); }
+.upload-selection { display: grid; gap: 8px; }
+.upload-file { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; min-width: 0; transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
+.upload-file strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.upload-file:hover, .document:hover, .doc-line:hover { transform: translateY(-2px); border-color: var(--primary); box-shadow: 0 10px 24px #4b291313; }
+.document, .doc-line { transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
+.upload-transfer { width: min(560px, 100%); }
+.upload-transfer progress { height: 12px; border: 0; border-radius: 100px; overflow: hidden; }
+.upload-transfer progress::-webkit-progress-bar { background: var(--rail); border-radius: 100px; }
+.upload-transfer progress::-webkit-progress-value { background: var(--primary); border-radius: 100px; transition: width .18s ease; }
+.upload-transfer progress::-moz-progress-bar { background: var(--primary); border-radius: 100px; }
+@media (max-width: 600px) { .chat-actions .model-picker { width: 100%; } .chat-actions .source-picker[open], .chat-actions .options[open] { width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .dropzone, .upload-file, .document, .doc-line, .upload-transfer progress::-webkit-progress-value { transition: none; } .dropzone.is-dragging, .upload-file:hover, .document:hover, .doc-line:hover { transform: none; } }

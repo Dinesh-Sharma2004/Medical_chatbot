@@ -275,8 +275,8 @@ test("uses the chosen model and document subset and reveals the cited excerpt", 
     });
   });
   await page.goto("/chat");
+  await page.locator(".source-picker summary").click();
   await page.getByLabel("second.pdf").uncheck();
-  await page.getByText("Model and study preferences").click();
   await page.getByLabel("Study model").selectOption("groq/second");
   await page.getByLabel("Study question").fill("Explain this page");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -293,8 +293,10 @@ test("study activities handle a provider failure and reveal a retry result", asy
   page,
 }) => {
   let attempts = 0;
-  await page.route("**/api/study", (r) =>
-    ++attempts === 1
+  let selectedModel;
+  await page.route("**/api/study", (r) => {
+    selectedModel = r.request().postDataJSON().model;
+    return ++attempts === 1
       ? r.fulfill({ status: 503, json: { detail: "Provider unavailable" } })
       : r.fulfill({
           json: {
@@ -309,11 +311,13 @@ test("study activities handle a provider failure and reveal a retry result", asy
               snippet: "Source text",
             },
           },
-        }),
-  );
+        });
+  });
   await page.goto("/study");
+  await expect(page.getByLabel("Study model")).toHaveValue("groq/test");
   const generate = page.getByRole("button", { name: "Generate", exact: true });
   await generate.click();
+  expect(selectedModel).toBe("test");
   await expect(page.getByRole("alert")).toBeVisible();
   await generate.click();
   await page.getByRole("button", { name: "Reveal answer" }).click();
@@ -324,6 +328,25 @@ test("study activities handle a provider failure and reveal a retry result", asy
   await expect(
     page.locator(".panel span").filter({ hasText: "Needs revision" }),
   ).toBeVisible();
+});
+
+test("upload selection responds to drag and shows the real file size", async ({ page }) => {
+  await page.route("**/api/storage/preflight", (route) => route.fulfill({ json: {
+    fits: true, available_index_bytes: 1000000, estimated_index_low: 1000,
+    estimated_index_high: 2000, pdf_required: 100, temporary_bytes: 3000,
+  } }));
+  await page.goto("/upload");
+  const zone = page.locator(".dropzone");
+  await zone.dispatchEvent("dragenter", { dataTransfer: await page.evaluateHandle(() => new DataTransfer()) });
+  await expect(zone).toHaveClass(/is-dragging/);
+  await zone.dispatchEvent("dragleave", { relatedTarget: null });
+  await expect(zone).not.toHaveClass(/is-dragging/);
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const buffer = Buffer.from(await pdf.save());
+  await page.locator("input[type=file]").setInputFiles({ name: "Lecture.pdf", mimeType: "application/pdf", buffer });
+  await expect(page.locator(".upload-file")).toContainText("Lecture.pdf");
+  await expect(page.locator(".upload-file small")).toContainText("pages");
 });
 
 test("retains an expired PDF and recovers the indexing job after refresh", async ({

@@ -3,7 +3,7 @@ import { useMultiUpload } from "../hooks/useMultiUpload";
 import { requestApi, API_BASE } from "../api";
 
 import DocumentRow from "../components/DocumentRow";
-import { UploadCloud, FolderOpen } from "lucide-react";
+import { UploadCloud, FolderOpen, FileText } from "lucide-react";
 import { bytes as mb, Storage } from "../components/Desk";
 export default function UploadPage({ token }) {
   const {
@@ -39,6 +39,7 @@ export default function UploadPage({ token }) {
   const [estimate, setEstimate] = useState(null);
   const [selected, setSelected] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [clock, setClock] = useState(Date.now());
   useEffect(() => {
     const timer = setInterval(() => setClock(Date.now()), 10000);
@@ -221,10 +222,7 @@ export default function UploadPage({ token }) {
           <FolderOpen size={15} /> DOCUMENT WORKSPACE
         </div>
         <h1>My library</h1>
-        <p>
-          Keep your lecture PDFs together and choose which ones to index for
-          study.
-        </p>
+        <p>Upload PDFs, then study from their indexed pages.</p>
       </div>
       <div className="workflow">
         <span aria-current={!pending.length ? "step" : undefined}>
@@ -236,10 +234,13 @@ export default function UploadPage({ token }) {
         <span>3 · Index documents</span>
       </div>
       <div
-        className="dropzone"
-        onDragOver={(e) => e.preventDefault()}
+        className={"dropzone" + (dragging ? " is-dragging" : "")}
+        onDragEnter={(e) => { e.preventDefault(); setDragging(true); }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false); }}
+        onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
         onDrop={(e) => {
           e.preventDefault();
+          setDragging(false);
           if (!busy) inspect(e.dataTransfer.files);
         }}
       >
@@ -259,15 +260,16 @@ export default function UploadPage({ token }) {
             }}
           />
         </label>
-        <p>
-          {busy
-            ? "Checking your selection…"
-            : "Or drop PDFs here. Selectable text is read first; scanned pages use OCR when the OCR worker is enabled. Review page warnings after indexing."}
-        </p>
+        <p>{busy && transfer === null ? "Checking PDFs…" : "Drop PDFs here"}</p>
+        {library?.max_file_bytes && <small>Up to {mb(library.max_file_bytes)} per PDF</small>}
+        <small>Scanned pages use OCR.</small>
         {transfer !== null && (
-          <div className="row">
-            <p role="status">Uploading {transfer >= 0 && transfer + "%"}</p>
-            <button onClick={cancelTransfer}>Cancel transfer</button>
+          <div className="upload-transfer">
+            <div className="row spread">
+              <p role="status">{transfer < 0 ? "Uploading…" : `Uploading ${transfer}%`}</p>
+              <button type="button" onClick={cancelTransfer}>Cancel</button>
+            </div>
+            <progress aria-label="PDF upload progress" value={transfer >= 0 ? transfer : undefined} max="100" />
           </div>
         )}
       </div>
@@ -280,29 +282,14 @@ export default function UploadPage({ token }) {
       {estimate && (
         <div className="panel space-y-2">
           <h2>Upload estimate</h2>
-          <p>
-            {pending
-              .map(
-                (f) =>
-                  f.name +
-                  " (" +
-                  mb(f.size) +
-                  (pagesByFile.current.has(f)
-                    ? " · " + pagesByFile.current.get(f) + " pages)"
-                    : "; page count checked on upload)"),
-              )
-              .join(", ")}
-          </p>
-          <p>
-            Index allowance at preflight {mb(estimate.available_index_bytes)} ·
-            Current index usage {mb(estimate.user_index_bytes)}
-          </p>
-          <p>
-            Estimated new index {mb(estimate.estimated_index_low)}–
-            {mb(estimate.estimated_index_high)} including safety margin · PDFs{" "}
-            {mb(estimate.pdf_required)} · Temporary space{" "}
-            {mb(estimate.temporary_bytes)}
-          </p>
+          <div className="upload-selection">
+            {pending.map((f) => <div className="upload-file" key={f.name + f.size}>
+              <FileText size={20} aria-hidden="true" />
+              <strong>{f.name}</strong>
+              <small>{mb(f.size)}{pagesByFile.current.has(f) ? ` · ${pagesByFile.current.get(f)} pages` : ""}</small>
+            </div>)}
+          </div>
+          <p>Estimated index {mb(estimate.estimated_index_low)}–{mb(estimate.estimated_index_high)} · Available {mb(estimate.available_index_bytes)}</p>
           <strong>
             {estimate.fits
               ? "Sufficient storage"

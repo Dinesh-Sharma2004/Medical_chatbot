@@ -4,16 +4,16 @@ import unittest
 from unittest.mock import patch
 
 import httpx
+from fastapi import HTTPException
 from backend import providers
 
 
 class ProviderTests(unittest.TestCase):
-    def test_three_providers_generate_and_stream(self):
+    def test_supported_providers_generate_and_stream(self):
         rows = [{"provider": p, "model_id": "study-model"} for p in providers.PROVIDERS]
         env = {
             "GROQ_API_KEYS": "a",
             "NVIDIA_NIM_API_KEY": "b",
-            "OPENROUTER_API_KEY": "c",
             "AI_MODEL_CATALOG_JSON": json.dumps(rows),
         }
         with patch.dict(os.environ, env):
@@ -95,3 +95,12 @@ class ProviderTests(unittest.TestCase):
                 ["ok"],
             )
         self.assertEqual(called, ["chosen", "chosen"])
+
+    def test_openrouter_is_not_offered_or_selectable(self):
+        rows = [{"provider": "openrouter", "model_id": "openrouter/free"},
+                {"provider": "nvidia", "model_id": "nvidia/llama-3.3-nemotron-super-49b-v1.5"}]
+        with patch.dict(os.environ, {"AI_MODEL_CATALOG_JSON": json.dumps(rows),
+                                      "NVIDIA_NIM_API_KEY": "test"}):
+            self.assertEqual([r["provider"] for r in providers.catalogue()], ["nvidia"])
+            with self.assertRaises(HTTPException):
+                providers.select("openrouter", "openrouter/free")

@@ -1,7 +1,7 @@
 import { useMultiUpload } from "../hooks/useMultiUpload";
 import { Layers, ListChecks, NotebookPen } from "lucide-react";
 import { Link } from "react-router-dom";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { requestApi } from "../api";
 export default function StudyTools({ token }) {
   const { library, error: libraryError } = useMultiUpload(token);
@@ -19,6 +19,17 @@ export default function StudyTools({ token }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [mark, setMark] = useState("");
+  const [models, setModels] = useState([]);
+  const [chosen, setChosen] = useState("");
+  useEffect(() => {
+    let active = true;
+    requestApi(token, "/models")
+      .then((rows) => { if (active) setModels(rows); })
+      .catch((e) => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [token]);
+  const available = models.filter((m) => m.availability === "configured");
+  const model = available.find((m) => m.provider + "/" + m.model_id === chosen) || available[0];
   async function generate(e) {
     e.preventDefault();
     setBusy(true);
@@ -35,6 +46,8 @@ export default function StudyTools({ token }) {
               ? [outline, topic].filter(Boolean).join(" · ")
               : topic,
           document_id: doc,
+          provider: model?.provider,
+          model: model?.model_id,
         }),
       );
     } catch (e) {
@@ -89,6 +102,18 @@ export default function StudyTools({ token }) {
             ))}
           </select>
         </label>
+        <label>
+          Study model
+          <select value={model ? model.provider + "/" + model.model_id : ""}
+            onChange={(e) => setChosen(e.target.value)} disabled={busy}>
+            {!available.length && <option value="">No configured model</option>}
+            {models.map((m) => <option key={m.provider + "/" + m.model_id}
+              value={m.provider + "/" + m.model_id}
+              disabled={m.availability !== "configured"}>
+              {m.display_name}{m.availability === "configured" ? "" : " · Add API key"}
+            </option>)}
+          </select>
+        </label>
         {kind === "Revision outline" && (
           <label>
             Note format
@@ -122,7 +147,7 @@ export default function StudyTools({ token }) {
         </label>
         <button
           disabled={
-            busy || !docs.length || (doc && !docs.some((d) => d.id === doc))
+            busy || !model || !docs.length || (doc && !docs.some((d) => d.id === doc))
           }
         >
           {busy ? "Generating…" : "Generate"}

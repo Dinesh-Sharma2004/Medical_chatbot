@@ -18,11 +18,6 @@ PROVIDERS = {
         "NVIDIA_NIM_BASE_URL",
         "https://integrate.api.nvidia.com/v1",
     ),
-    "openrouter": (
-        "OPENROUTER_API_KEY",
-        "OPENROUTER_BASE_URL",
-        "https://openrouter.ai/api/v1",
-    ),
 }
 
 
@@ -38,17 +33,12 @@ def settings(provider):
 
 
 def catalogue():
-    default = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+    default = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     rows = json.loads(os.getenv("AI_MODEL_CATALOG_JSON") or "null")
     if rows is None:
         rows = [
-            {"provider": "groq", "model_id": default},
-            {
-                "provider": "openrouter",
-                "model_id": "openrouter/free",
-                "pricing_status": "free-rate-limited",
-                "free_confirmed": True,
-            },
+            {"provider": "groq", "model_id": default, "display_name": "GPT OSS 120B"},
+            {"provider": "nvidia", "model_id": "nvidia/llama-3.3-nemotron-super-49b-v1.5", "display_name": "Nemotron"},
         ]
     return [
         dict(
@@ -63,7 +53,7 @@ def catalogue():
             rate_limit_information=r.get("rate_limit_information"),
             availability="configured" if settings(r["provider"])[1] else "missing key",
         )
-        for r in rows
+        for r in rows if r.get("provider") in PROVIDERS and isinstance(r.get("model_id"), str)
     ]
 
 
@@ -115,7 +105,6 @@ def list_models():
         )
         model = (live or {}).get(row["model_id"], {})
         row["context_length"] = model.get("context_length", row["context_length"])
-        row["display_name"] = model.get("name", row["display_name"])
     return rows
 
 
@@ -148,8 +137,6 @@ def completion(selection, prompt, stream=False):
         emitted = False
         try:
             headers = {"Authorization": "Bearer " + keys[attempt % len(keys)]}
-            if provider == "openrouter" and os.getenv("OPENROUTER_SITE_URL"):
-                headers["HTTP-Referer"] = os.environ["OPENROUTER_SITE_URL"]
             with client().stream(
                 "POST", base + "/chat/completions", json=body, headers=headers
             ) as response:

@@ -7,8 +7,8 @@ Compose reads the repository-root .env file. .env.example and .env.production.ex
 | AUTH_SECRET, POSTGRES_PASSWORD | Required independent secrets. Keep AUTH_SECRET stable across replicas and restarts. |
 | POSTGRES_DB, POSTGRES_USER | Database and role initialized on the first volume startup |
 | GROQ_API_KEYS | Comma-separated Groq keys |
-| NVIDIA_NIM_API_KEY, OPENROUTER_API_KEY | Optional server-side provider credentials |
-| GROQ_BASE_URL, NVIDIA_NIM_BASE_URL, OPENROUTER_BASE_URL | Operator-controlled OpenAI-compatible base URLs |
+| NVIDIA_NIM_API_KEY | Optional server-side provider credentials |
+| GROQ_BASE_URL, NVIDIA_NIM_BASE_URL | Operator-controlled OpenAI-compatible base URLs |
 | DEFAULT_LLM_PROVIDER, DEFAULT_LLM_MODEL | Server defaults for requests without a selection |
 | AI_MODEL_CATALOG_JSON | Allowlist of objects with provider and model_id. Optional display name, pricing, context length and rate-limit annotations. |
 | MODEL_DISCOVERY_ENABLED | Refresh allowlisted catalogue metadata from configured providers. Discovery is cached. |
@@ -32,11 +32,11 @@ Compose reads the repository-root .env file. .env.example and .env.production.ex
 
 ### Provider example
 
-Configure the exact model IDs enabled in your provider account. This example enables the existing Groq default and OpenRouter's free router. NVIDIA model IDs use provider value `nvidia`. Add an allowlist entry with the ID provisioned for your NIM account. A configured API key is distinct from verified model access. Pricing defaults to unknown.
+The built-in catalogue displays GPT OSS 120B and Nemotron. Nemotron remains visible but unavailable until `NVIDIA_NIM_API_KEY` is set. Configure exact IDs enabled in your account when overriding the catalogue. A configured key does not verify model access.
 
 ```dotenv
 DEFAULT_LLM_PROVIDER=groq
-AI_MODEL_CATALOG_JSON='[{"provider":"groq","model_id":"openai/gpt-oss-20b"},{"provider":"openrouter","model_id":"openrouter/free","free_confirmed":true,"pricing_status":"free-rate-limited"}]'
+AI_MODEL_CATALOG_JSON='[{"provider":"groq","model_id":"openai/gpt-oss-120b","display_name":"GPT OSS 120B"},{"provider":"nvidia","model_id":"nvidia/llama-3.3-nemotron-super-49b-v1.5","display_name":"Nemotron"}]'
 ```
 
 For explicit CPU reranking install a compatible CPU-only PyTorch build plus backend/requirements-rerank.txt in a derived image, then set CROSS_ENCODER_ENABLED=true. The default deployment uses FastEmbed and FAISS without PyTorch.

@@ -101,6 +101,8 @@ export default function ChatPage({ token, history }) {
     };
   }, [token, cancel]);
   const modelKey = (m) => m.provider + "/" + m.model_id;
+  const modelName = (provider, id) =>
+    models.find((m) => m.provider === provider && m.model_id === id)?.display_name || id;
   const available = models.filter((m) => m.availability === "configured"),
     model = chosen
       ? available.find((m) => modelKey(m) === chosen)
@@ -203,10 +205,34 @@ export default function ChatPage({ token, history }) {
           </p>
         </div>
       </div>
-      <div className="chat-grid">
-        <details open={window.innerWidth > 850} className="chat-side">
+      <div className="chat-layout">
+
+        <div className="conversation">
+          <div className="chat-actions">
+            <label className="model-picker">
+              Study model
+              <select
+                value={model ? modelKey(model) : ""}
+                onChange={(e) => setChosen(e.target.value)}
+                disabled={isLoading}
+              >
+                {!available.length && (
+                  <option value="">No configured model</option>
+                )}
+                {models.map((m) => (
+                  <option
+                    key={modelKey(m)}
+                    value={modelKey(m)}
+                    disabled={m.availability !== "configured"}
+                  >
+                    {m.display_name}{m.availability === "configured" ? "" : " · Add API key"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <details className="source-picker">
           <summary>
-            <FileText size={17} /> Active study sources
+            <FileText size={16} /> Sources · {ids?.length ?? docs.length}
           </summary>
           {collections.length > 0 && (
             <label>
@@ -264,9 +290,53 @@ export default function ChatPage({ token, history }) {
           )}
           <Link className="library-link" to="/upload">Manage PDFs →</Link>
         </details>
-        <div className="conversation">
-          <div className="chat-actions">
-            <strong>{ids?.length ?? docs.length} active {(ids?.length ?? docs.length) === 1 ? "PDF" : "PDFs"}</strong>
+            <details className="options">
+              <summary>Study preferences</summary>
+            <label>
+              Fallback model
+              <select
+                value={fallback ? backup : ""}
+                onChange={(e) => setBackup(e.target.value)}
+              >
+                <option value="">Off</option>
+                {available
+                  .filter((m) => m !== model)
+                  .map((m) => (
+                    <option key={modelKey(m)} value={modelKey(m)}>
+                      {m.display_name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label>
+              Retrieval
+              <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                <option value="basic">Basic</option>
+                <option value="optimized">Optimized</option>
+              </select>
+            </label>
+            <label>
+              Study approach
+              <select value={style} onChange={(e) => setStyle(e.target.value)}>
+                <option value="">Standard</option>
+                {[
+                  "Simple explanation",
+                  "Detailed explanation",
+                  "Exam revision",
+                  "Clinical scenario",
+                  "Compare concepts",
+                  "Lecture summary",
+                  "Revision notes",
+                  "Terminology",
+                ].map((s) => (
+                  <option key={s}>{s}</option>
+                ))}
+              </select>
+            </label>
+            </details>
+            <button type="button" onClick={() => { stop(); createNewChat(mode); }}>
+              New chat
+            </button>
             {activeChat?.messages.length > 0 && (
               <>
                 <button
@@ -336,7 +406,7 @@ export default function ChatPage({ token, history }) {
                       )}
                     />
                     <small>
-                      {m.provider} · {m.model}
+                      {modelName(m.provider, m.model)}
                     </small>
                     {!!m.sources?.length && <Evidence sources={m.sources} token={token} />}
                     <div className="row">
@@ -394,7 +464,7 @@ export default function ChatPage({ token, history }) {
             <div className="row spread">
               <small>
                 {ids?.length ?? docs.length} PDFs ·{" "}
-                {model?.model_id || "No configured model"}
+                {model?.display_name || "No configured model"}
               </small>
               {isLoading ? (
                 <button type="button" onClick={stop}>
@@ -410,77 +480,8 @@ export default function ChatPage({ token, history }) {
               )}
             </div>
           </form>
-          <details className="options">
-            <summary>Model and study preferences</summary>
-            <label>
-              Study model
-              <select
-                value={model ? modelKey(model) : ""}
-                onChange={(e) => setChosen(e.target.value)}
-                disabled={isLoading}
-              >
-                {!available.length && (
-                  <option value="">No configured model</option>
-                )}
-                {models.map((m) => (
-                  <option
-                    key={modelKey(m)}
-                    value={modelKey(m)}
-                    disabled={m.availability !== "configured"}
-                  >
-                    {m.provider} · {m.display_name} · {m.availability}
-                    {m.pricing_status && m.pricing_status !== "unknown"
-                      ? " · " + m.pricing_status
-                      : ""}
-                    {m.context_length
-                      ? " · " + m.context_length + " tokens"
-                      : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Fallback model
-              <select
-                value={fallback ? backup : ""}
-                onChange={(e) => setBackup(e.target.value)}
-              >
-                <option value="">Off</option>
-                {available
-                  .filter((m) => m !== model)
-                  .map((m) => (
-                    <option key={modelKey(m)} value={modelKey(m)}>
-                      {modelKey(m)}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <label>
-              Retrieval
-              <select value={mode} onChange={(e) => setMode(e.target.value)}>
-                <option value="basic">Basic</option>
-                <option value="optimized">Optimized</option>
-              </select>
-            </label>
-            <label>
-              Study approach
-              <select value={style} onChange={(e) => setStyle(e.target.value)}>
-                <option value="">Standard</option>
-                {[
-                  "Simple explanation",
-                  "Detailed explanation",
-                  "Exam revision",
-                  "Clinical scenario",
-                  "Compare concepts",
-                  "Lecture summary",
-                  "Revision notes",
-                  "Terminology",
-                ].map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </label>
-          </details>
+
+
           {modelError && <p role="alert">{modelError}</p>}
         </div>
       </div>
