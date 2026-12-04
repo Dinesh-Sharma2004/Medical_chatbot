@@ -255,7 +255,7 @@ Performance numbers are workload- and hardware-specific. The following figures a
 | Backend test suite | 64 tests passing | Local unittest run on 2026-12-04 |
 | Frontend suite | 6 tests passing | Recorded in the current engineering notes |
 | Medical retrieval | 13,980/15,000 paired-answer hits in the top eight (93.2%) | Title-enriched public MedQuAD corpus; not real uploaded PDFs |
-| Grounded medical answers | 2/36 insufficient-evidence cases answered instead of abstaining | 60-case Nemotron/Qwen judged sample; production readiness is not established |
+| Grounded medical answers | 2/21 insufficient-evidence medical cases answered instead of abstaining | 60-case Nemotron/Qwen judged sample; production readiness is not established |
 
 **Known gaps and limitations**
 - The 106-page, under-30-second end-to-end target is **not met** by the recorded measurements.
