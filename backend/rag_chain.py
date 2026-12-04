@@ -75,7 +75,7 @@ GROQ_ENDPOINT = os.getenv(
 )
 
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", 0.2))
-LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", 256))
+LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", 1024))
 RETRIEVER_K = int(os.getenv("RETRIEVER_K", os.getenv("RETRIEVER_TOP_K", 8)))
 FETCH_K = int(os.getenv("FETCH_K", os.getenv("RETRIEVER_FETCH_K", 100)))
 REQUEST_RETRY_BACKOFF = float(os.getenv("REQUEST_RETRY_BACKOFF", 1.0))

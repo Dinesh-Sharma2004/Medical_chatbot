@@ -67,6 +67,9 @@ frontend_backup/
 eval_results/
 testing/reports/runtime/
 testing/reports/verification/
+testing/benchmarks/medical_pipeline/
+testing/reports/medical_pipeline/
+/test-temp/
 
 
 

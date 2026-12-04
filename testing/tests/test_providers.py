@@ -96,9 +96,33 @@ class ProviderTests(unittest.TestCase):
             )
         self.assertEqual(called, ["chosen", "chosen"])
 
+    def test_nemotron_lightning_reserves_reasoning_and_answer_tokens(self):
+        bodies = []
+
+        def reply(req):
+            bodies.append(json.loads(req.content))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        with (
+            httpx.Client(transport=httpx.MockTransport(reply)) as client,
+            patch.object(providers, "client", return_value=client),
+            patch.dict(os.environ, {"NVIDIA_NIM_API_KEY": "test", "LLM_MAX_TOKENS": "1024"}),
+        ):
+            self.assertEqual(list(providers.completion(
+                ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"), "medical question"
+            )), ["ok"])
+        self.assertNotIn("chat_template_kwargs", bodies[0])
+        self.assertEqual(bodies[0]["max_tokens"], 4096)
+        self.assertEqual(bodies[0]["reasoning_budget"], 2048)
+        with patch.dict(os.environ, {"LLM_MAX_TOKENS": "8192"}):
+            self.assertEqual(providers.response_token_limit(
+                ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b")
+            ), 8192)
+            self.assertEqual(providers.response_token_limit(("groq", "other")), 8192)
+
     def test_openrouter_is_not_offered_or_selectable(self):
         rows = [{"provider": "openrouter", "model_id": "openrouter/free"},
-                {"provider": "nvidia", "model_id": "nvidia/llama-3.3-nemotron-super-49b-v1.5"}]
+                {"provider": "nvidia", "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b"}]
         with patch.dict(os.environ, {"AI_MODEL_CATALOG_JSON": json.dumps(rows),
                                       "NVIDIA_NIM_API_KEY": "test"}):
             self.assertEqual([r["provider"] for r in providers.catalogue()], ["nvidia"])

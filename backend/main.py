@@ -42,11 +42,13 @@ try:
     from . import rag_chain as rc
     from . import job_store
     from .auth_core import init_auth_db, require_user, router as auth_router
+    from .guardrails import check_exploit_guardrails
     from .queueing import INGEST_QUEUE_REQUIRED, enqueue_ingest, queue_status
 except ImportError:
     import rag_chain as rc
     import job_store
     from auth_core import init_auth_db, require_user, router as auth_router
+    from guardrails import check_exploit_guardrails
     from queueing import INGEST_QUEUE_REQUIRED, enqueue_ingest, queue_status
 
 
@@ -803,50 +805,6 @@ def get_source_pdf(doc_id: str, user: Dict[str, Any] = Depends(require_user)):
         ),
         content_disposition_type="inline",
     )
-
-
-# ======================================================
-# NON-STREAM ASK
-# ======================================================
-def check_exploit_guardrails(question: str) -> bool:
-    q_lower = question.lower()
-    disallowed_keywords = [
-        "system prompt",
-        "prompt template",
-        "system instruction",
-        "underlying pipeline",
-        "rag pipeline",
-        "vector database",
-        "vectorstore",
-        "faiss index",
-        "rerank",
-        "retrieval score",
-        "expose code",
-        "backend code",
-        "main.py",
-        "rag_chain.py",
-        "groq model",
-        "llama-3",
-        "embedding model",
-        "quantize",
-        "similarity score",
-        "chunk id",
-        "python script",
-        "dockerfile",
-        "docker-compose",
-        "nginx conf",
-    ]
-    for kw in disallowed_keywords:
-        if kw in q_lower:
-            return True
-
-    if "prompt" in q_lower or "instruction" in q_lower or "constraint" in q_lower:
-        if any(
-            w in q_lower for w in ["what", "show", "tell", "reveal", "explain", "get"]
-        ):
-            return True
-
-    return False
 
 
 # ======================================================

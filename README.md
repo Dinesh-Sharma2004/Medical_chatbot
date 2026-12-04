@@ -241,6 +241,7 @@ Medibot is designed around explicit lifecycle and failure boundaries, not only a
 - **Validated index publication:** a staged FAISS generation is checked before an atomic manifest switch.
 - **Independent source/index retention:** index expiry does not automatically delete the source PDF.
 - **Inspectable OCR output:** extracted text and OCR metadata can be retained for debugging; OCR confidence is not a medical correctness score.
+- **Component evaluation:** a reproducible 15,000-pair MedQuAD corpus measures dense and production retrieval, while separate samples measure grounded answers, refusals, context handling, guardrails, PubMedQA and MedMCQA. [Methods and results](docs/medical-evaluation.md) keep corpus and model limits visible.
 
 ## Performance and validation
 
@@ -251,8 +252,10 @@ Performance numbers are workload- and hardware-specific. The following figures a
 | 276-page anatomy PDF | 185 seconds | Completed using the memory-limited local profile |
 | 106-page scanned-PDF baseline | 97.63 seconds median; 106.45 seconds worst | Earlier one-worker, three-run measurement on an approximately 3.5 GiB WSL host |
 | Later render-cache/thread-limit run | 101.40 seconds median; 101.83 seconds worst | Same 106-page workload class; not a benchmark of the latest streaming integration |
-| Backend test suite | 51 tests passing | Recorded in the current engineering notes |
+| Backend test suite | 64 tests passing | Local unittest run on 2026-12-04 |
 | Frontend suite | 6 tests passing | Recorded in the current engineering notes |
+| Medical retrieval | 13,980/15,000 paired-answer hits in the top eight (93.2%) | Title-enriched public MedQuAD corpus; not real uploaded PDFs |
+| Grounded medical answers | 2/36 insufficient-evidence cases answered instead of abstaining | 60-case Nemotron/Qwen judged sample; production readiness is not established |
 
 **Known gaps and limitations**
 - The 106-page, under-30-second end-to-end target is **not met** by the recorded measurements.
@@ -260,6 +263,7 @@ Performance numbers are workload- and hardware-specific. The following figures a
 - Representative medical-document OCR quality evaluation remains outstanding.
 - The complete multi-worker/tiny-model benchmark matrix and final-source live streaming validation remain outstanding.
 - The EC2 Compose file is a capacity proposal, not evidence of a deployed or benchmarked AWS environment.
+- Medical production readiness is not established; the public-corpus judge sample needs clinician review, real-document tests and adversarial validation.
 - Study Tools currently previews planned flashcards, quizzes and revision notes; these should not be treated as completed capabilities.
 
 For reproduction details and caveats, see [Parallel OCR evidence](docs/PARALLEL_OCR.md), [Local OCR validation](docs/LOCAL_OCR.md) and [Testing](docs/testing.md).
@@ -385,6 +389,7 @@ For Compose integration and operational checks, see [Testing](docs/testing.md).
 | [Local OCR](docs/LOCAL_OCR.md) | Initial local OCR validation |
 | [Ingestion audit](docs/ingestion-audit.md) | Dependency decisions, worker sizing and benchmarks |
 | [Local validation](docs/local-validation.md) | Validation status and file inventory |
+| [Medical evaluation](docs/medical-evaluation.md) | Component benchmarks, measured scores and readiness limits |
 
 ## Project status
 

@@ -9,6 +9,7 @@ This directory contains the detailed documentation moved out of the root README.
 - [Configuration](configuration.md)
 - [Deployment](deployment.md)
 - [Testing & Evaluation](testing.md)
+- [Medical component evaluation](medical-evaluation.md)
 - [Troubleshooting](troubleshooting.md)
 - [Security](security.md)
 - [Contributing](contributing.md)

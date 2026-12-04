@@ -11,6 +11,7 @@ Compose reads the repository-root .env file. .env.example and .env.production.ex
 | NVIDIA_NIM_API_KEY | Optional server-side provider credentials |
 | GROQ_BASE_URL, NVIDIA_NIM_BASE_URL | Operator-controlled OpenAI-compatible base URLs |
 | DEFAULT_LLM_PROVIDER, DEFAULT_LLM_MODEL | Server defaults for requests without a selection |
+| LLM_MAX_TOKENS | Maximum response tokens, default 1024. Keep generation and evaluation runs on the same cap; smaller caps can produce empty completions from reasoning models. |
 | AI_MODEL_CATALOG_JSON | Allowlist of objects with provider and model_id. Optional display name, pricing, context length and rate-limit annotations. |
 | MODEL_DISCOVERY_ENABLED | Refresh allowlisted catalogue metadata from configured providers. Discovery is cached. |
 | EMBED_MODEL, EMBEDDING_DIMENSIONS | FastEmbed model and its dimension for capacity estimates. Changing an embedding space requires rebuilding indexes. |
@@ -33,11 +34,11 @@ Compose reads the repository-root .env file. .env.example and .env.production.ex
 
 ### Provider example
 
-The built-in catalogue displays GPT OSS 120B and Nemotron. Nemotron remains visible but unavailable until `NVIDIA_NIM_API_KEY` is set. Configure exact IDs enabled in your account when overriding the catalogue. A configured key does not verify model access.
+The built-in catalogue displays GPT OSS 120B and Nemotron. Nemotron remains visible but unavailable until `NVIDIA_NIM_API_KEY` is set. Configure exact IDs enabled in your account when overriding the catalogue. A configured key does not verify model access. Nemotron 3.5 Lightning retains reasoning, with a 2,048-token reasoning budget and 4,096-token minimum response cap. The generic 1,024-token cap produced empty answers on medical exam questions, while direct-answer mode reduced answer quality in a diagnostic sample. Other models keep the configured cap.
 
 ```dotenv
 DEFAULT_LLM_PROVIDER=groq
-AI_MODEL_CATALOG_JSON='[{"provider":"groq","model_id":"openai/gpt-oss-120b","display_name":"GPT OSS 120B"},{"provider":"nvidia","model_id":"nvidia/llama-3.3-nemotron-super-49b-v1.5","display_name":"Nemotron"}]'
+AI_MODEL_CATALOG_JSON='[{"provider":"groq","model_id":"openai/gpt-oss-120b","display_name":"GPT OSS 120B"},{"provider":"nvidia","model_id":"nvidia/nemotron-3.5-lightning-30b-a3b","display_name":"Nemotron"}]'
 ```
 
 For explicit CPU reranking install a compatible CPU-only PyTorch build plus backend/requirements-rerank.txt in a derived image, then set CROSS_ENCODER_ENABLED=true. The default deployment uses FastEmbed and FAISS without PyTorch.

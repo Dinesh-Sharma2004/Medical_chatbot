@@ -27,3 +27,5 @@ docker compose --profile monitoring config --quiet
 ```
 
 Run the live synthetic integration exercise against a fresh local stack with `python testing/compose_smoke.py`. Add `--check-chat` to send one synthetic question to the configured provider and verify the cited page. The script creates a test account and deletes its test documents after its checks.
+
+For source-grounded retrieval, guardrail, context, generator, and external medical benchmark scoring, see [medical evaluation](medical-evaluation.md). Its dataset, FAISS index, and model outputs are ignored local artifacts.

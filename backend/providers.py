@@ -38,7 +38,7 @@ def catalogue():
     if rows is None:
         rows = [
             {"provider": "groq", "model_id": default, "display_name": "GPT OSS 120B"},
-            {"provider": "nvidia", "model_id": "nvidia/llama-3.3-nemotron-super-49b-v1.5", "display_name": "Nemotron"},
+            {"provider": "nvidia", "model_id": "nvidia/nemotron-3.5-lightning-30b-a3b", "display_name": "Nemotron"},
         ]
     return [
         dict(
@@ -123,6 +123,20 @@ def select(provider=None, model=None):
     return provider, model
 
 
+def response_token_limit(selection):
+    configured = int(os.getenv("LLM_MAX_TOKENS", "1024"))
+    if selection == ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"):
+        return max(configured, 4096)
+    return configured
+
+
+def request_options(selection):
+    options = {"max_tokens": response_token_limit(selection)}
+    if selection == ("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b"):
+        options["reasoning_budget"] = 2048
+    return options
+
+
 def completion(selection, prompt, stream=False):
     provider, model = selection
     base, keys = settings(provider)
@@ -131,7 +145,7 @@ def completion(selection, prompt, stream=False):
         stream=stream,
         messages=[{"role": "user", "content": prompt}],
         temperature=float(os.getenv("LLM_TEMPERATURE", "0.2")),
-        max_tokens=int(os.getenv("LLM_MAX_TOKENS", "256")),
+        **request_options(selection),
     )
     for attempt in range(3):
         emitted = False
